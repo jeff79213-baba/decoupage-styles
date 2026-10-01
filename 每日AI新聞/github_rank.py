@@ -51,6 +51,43 @@ def clean_description(text, limit=DESC_LIMIT):
     return text
 
 
+def is_english(text, threshold=0.5):
+    """判斷字串是否為英文。
+
+    以 ASCII 字母數與 CJK 字母數的比例推斷，預設門檻 0.5。
+    計算式：latin / (latin + cjk) > threshold。
+    空字串與非字串回傳 False。
+    """
+    if not text:
+        return False
+    latin = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    total = latin + cjk
+    if total == 0:
+        return False
+    return latin / total > threshold
+
+
+def google_translate(text, src="en", dst="zh-TW"):
+    """用 Google 免金鑰端點翻譯成繁體中文，失敗回傳原文字串。
+
+    依序嘗試 dict-chrome-ex 與 gtx 兩個 client，兩者都失敗才回傳原文。
+    """
+    if not text:
+        return ""
+    url = "https://translate.googleapis.com/translate_a/single"
+    for client in ("dict-chrome-ex", "gtx"):
+        params = {"client": client, "sl": src, "tl": dst, "dt": "t", "q": text}
+        try:
+            r = requests.get(url, params=params, headers=UA, timeout=15)
+            r.raise_for_status()
+            parts = r.json()[0]
+            return "".join(p[0] for p in parts if p and p[0])
+        except Exception:
+            continue
+    return text
+
+
 def fmt_stars(n):
     """星數／fork 數以千分位顯示。"""
     return f"{int(n or 0):,}"

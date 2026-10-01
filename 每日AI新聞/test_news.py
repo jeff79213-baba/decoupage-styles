@@ -439,6 +439,78 @@ class TestFmtStars(unittest.TestCase):
         self.assertEqual(gh.fmt_stars(0), "0")
 
 
+class TestGithubIsEnglish(unittest.TestCase):
+    def test_pure_english_is_english(self):
+        self.assertTrue(gh.is_english("An agent that grows with you"))
+
+    def test_pure_chinese_is_not_english(self):
+        self.assertFalse(gh.is_english("一個會跟你一起成長的 AI 代理"))
+
+    def test_empty_string_is_not_english(self):
+        self.assertFalse(gh.is_english(""))
+
+    def test_none_is_not_english(self):
+        self.assertFalse(gh.is_english(None))
+
+    def test_no_letters_is_not_english(self):
+        self.assertFalse(gh.is_english("12345 !!! ---"))
+
+    def test_threshold_is_respected(self):
+        title = "AI toolkit 繁體中文翻譯工具"
+        self.assertTrue(gh.is_english(title, 0.5))
+        self.assertFalse(gh.is_english(title, 0.8))
+
+    def test_mostly_chinese_with_latin_brand_is_not_english(self):
+        self.assertFalse(gh.is_english("OpenAI 開放新的模型 API 與相關應用範例"))
+
+    def test_mostly_english_with_chinese_brand_is_english(self):
+        self.assertTrue(gh.is_english("The new OpenAI model is here"))
+
+
+class _FakeGoogleResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self.payload
+
+
+class TestGithubGoogleTranslate(unittest.TestCase):
+    def test_returns_joined_translation(self):
+        payload = [[["一個代理", "An", None], ["會成長", None, None]]]
+        with mock.patch.object(gh.requests, "get", return_value=_FakeGoogleResponse(payload)):
+            self.assertEqual(gh.google_translate("An agent"), "一個代理會成長")
+
+    def test_falls_back_to_second_client_on_exception(self):
+        calls = []
+
+        def get(url, params=None, headers=None, timeout=None):
+            calls.append(params["client"])
+            if params["client"] == "dict-chrome-ex":
+                raise RuntimeError("boom")
+            return _FakeGoogleResponse([[["譯文"]]])
+
+        with mock.patch.object(gh.requests, "get", side_effect=get):
+            self.assertEqual(gh.google_translate("source"), "譯文")
+        self.assertEqual(calls, ["dict-chrome-ex", "gtx"])
+
+    def test_returns_original_when_all_clients_fail(self):
+        with mock.patch.object(gh.requests, "get", side_effect=RuntimeError("down")):
+            self.assertEqual(gh.google_translate("source text"), "source text")
+
+    def test_empty_text_returns_empty_string(self):
+        self.assertEqual(gh.google_translate(""), "")
+
+    def test_targets_zh_tw(self):
+        payload = [[["譯文"]]]
+        with mock.patch.object(gh.requests, "get", return_value=_FakeGoogleResponse(payload)) as get:
+            gh.google_translate("source")
+        self.assertEqual(get.call_args.kwargs["params"]["tl"], "zh-TW")
+
+
 class TestIsExcluded(unittest.TestCase):
     def test_awesome_prefix_excluded(self):
         self.assertTrue(gh.is_excluded({"full_name": "owner/awesome-ai", "description": "清單"}))
