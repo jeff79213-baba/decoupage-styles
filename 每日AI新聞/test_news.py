@@ -1313,6 +1313,111 @@ class TestFetchGithubRank(unittest.TestCase):
         self.assertEqual(m.call_args_list[0][0][1], 'W/"e"')
 
 
+class TestTranslateRepos(unittest.TestCase):
+    def repo(self, name="owner/repo", desc="An agent that grows with you"):
+        return {"full_name": name, "html_url": f"https://github.com/{name}",
+                "description": desc, "language": "Python", "stars": 100,
+                "forks": 1, "created_at": "2026-08-30T00:00:00Z", "move": ""}
+
+    def test_translates_english_description(self):
+        translations = {}
+        with mock.patch("github_rank.google_translate", return_value="一個會跟你成長的代理") as m:
+            out = gh.translate_repos([self.repo()], translations)
+        self.assertEqual(out[0]["desc_zh"], "一個會跟你成長的代理")
+        self.assertEqual(m.call_count, 1)
+
+    def test_description_field_stays_english(self):
+        with mock.patch("github_rank.google_translate", return_value="譯文"):
+            out = gh.translate_repos([self.repo()], {})
+        self.assertEqual(out[0]["description"], "An agent that grows with you")
+
+    def test_writes_translation_to_cache(self):
+        translations = {}
+        with mock.patch("github_rank.google_translate", return_value="譯文"):
+            gh.translate_repos([self.repo()], translations)
+        self.assertEqual(translations["owner/repo"],
+                         {"source": "An agent that grows with you", "zh": "譯文"})
+
+    def test_cache_hit_makes_no_network_call(self):
+        translations = {"owner/repo": {"source": "An agent that grows with you",
+                                       "zh": "舊譯文"}}
+        with mock.patch("github_rank.google_translate",
+                        side_effect=AssertionError("不該呼叫翻譯")) as m:
+            out = gh.translate_repos([self.repo()], translations)
+        self.assertEqual(out[0]["desc_zh"], "舊譯文")
+        self.assertEqual(m.call_count, 0)
+
+    def test_cache_hit_does_not_rewrite_entry(self):
+        entry = {"source": "An agent that grows with you", "zh": "舊譯文"}
+        translations = {"owner/repo": entry}
+        with mock.patch("github_rank.google_translate"):
+            gh.translate_repos([self.repo()], translations)
+        self.assertIs(translations["owner/repo"], entry)
+
+    def test_changed_description_retranslates(self):
+        translations = {"owner/repo": {"source": "舊的英文描述", "zh": "舊譯文"}}
+        with mock.patch("github_rank.google_translate", return_value="新譯文") as m:
+            out = gh.translate_repos([self.repo()], translations)
+        self.assertEqual(out[0]["desc_zh"], "新譯文")
+        self.assertEqual(m.call_count, 1)
+        self.assertEqual(translations["owner/repo"]["source"],
+                         "An agent that grows with you")
+
+    def test_non_english_description_not_translated(self):
+        with mock.patch("github_rank.google_translate",
+                        side_effect=AssertionError("不該呼叫翻譯")) as m:
+            out = gh.translate_repos([self.repo(desc="一個中文專案")], {})
+        self.assertEqual(out[0]["desc_zh"], "")
+        self.assertEqual(m.call_count, 0)
+
+    def test_empty_description_not_translated(self):
+        with mock.patch("github_rank.google_translate",
+                        side_effect=AssertionError("不該呼叫翻譯")):
+            out = gh.translate_repos([self.repo(desc="")], {})
+        self.assertEqual(out[0]["desc_zh"], "")
+
+    def test_translation_failure_leaves_desc_zh_empty(self):
+        translations = {}
+        with mock.patch("github_rank.google_translate", return_value=""):
+            out = gh.translate_repos([self.repo()], translations)
+        self.assertEqual(out[0]["desc_zh"], "")
+        self.assertEqual(translations, {})
+
+    def test_identical_translation_counts_as_failure(self):
+        translations = {}
+        with mock.patch("github_rank.google_translate",
+                        side_effect=lambda s: s):
+            out = gh.translate_repos([self.repo()], translations)
+        self.assertEqual(out[0]["desc_zh"], "")
+        self.assertEqual(translations, {})
+
+    def test_malformed_cache_entry_is_ignored(self):
+        translations = {"owner/repo": "bad"}
+        with mock.patch("github_rank.google_translate", return_value="譯文"):
+            out = gh.translate_repos([self.repo()], translations)
+        self.assertEqual(out[0]["desc_zh"], "譯文")
+        self.assertEqual(translations["owner/repo"],
+                         {"source": "An agent that grows with you", "zh": "譯文"})
+
+    def test_does_not_mutate_input_repo(self):
+        repo = self.repo()
+        with mock.patch("github_rank.google_translate", return_value="譯文"):
+            gh.translate_repos([repo], {})
+        self.assertNotIn("desc_zh", repo)
+
+    def test_empty_repos_returns_empty_list(self):
+        self.assertEqual(gh.translate_repos([], {}), [])
+
+    def test_none_repos_returns_empty_list(self):
+        self.assertEqual(gh.translate_repos(None, {}), [])
+
+    def test_duplicate_repo_translated_once(self):
+        translations = {}
+        with mock.patch("github_rank.google_translate", return_value="譯文") as m:
+            gh.translate_repos([self.repo(), self.repo()], translations)
+        self.assertEqual(m.call_count, 1)
+
+
 class TestBuildGithubHtml(unittest.TestCase):
     def data(self, top=None, hot=None, hot_days=30, stale=False, updated_at=None):
         return {"top": top or [], "hot": hot or [], "hot_days": hot_days,

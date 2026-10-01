@@ -252,6 +252,37 @@ def apply_moves(repos, moves):
     return out
 
 
+def translate_repos(repos, translations):
+    """為每個 repo 補上 desc_zh 中文翻譯，translations 原地更新。
+
+    重用規則（依序判斷）：
+    1. description 為空 → desc_zh 留空，不翻譯
+    2. 快取有同 full_name 且 source 等於目前 description → 直接重用 zh（零網路請求）
+    3. 非英文 → desc_zh 留空，不翻譯
+    4. 其餘 → 呼叫 google_translate，成功則寫入 translations；失敗則不寫入（下次重試）
+
+    回傳新的 repo dict 列表，不修改傳入的 dict。
+    """
+    translations = translations if isinstance(translations, dict) else {}
+    out = []
+    for repo in repos or []:
+        item = dict(repo)
+        item["desc_zh"] = ""
+        desc = repo.get("description") or ""
+        if desc:
+            name = repo.get("full_name") or ""
+            cached = translations.get(name)
+            if isinstance(cached, dict) and cached.get("source") == desc:
+                item["desc_zh"] = cached.get("zh") or ""
+            elif is_english(desc):
+                zh = google_translate(desc)
+                if zh and zh != desc:
+                    item["desc_zh"] = zh
+                    translations[name] = {"source": desc, "zh": zh}
+        out.append(item)
+    return out
+
+
 def load_cache(path=CACHE_FILE):
     """讀取快取；檔案不存在或 JSON 損毀回空 dict。"""
     try:
