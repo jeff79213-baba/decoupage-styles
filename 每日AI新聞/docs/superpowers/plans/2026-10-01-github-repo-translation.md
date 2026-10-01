@@ -35,7 +35,7 @@
 
 ---
 
-## Task 1: `is_english()` 與 `google_translate()`
+### Task 1: `is_english()` 與 `google_translate()`
 
 **Files:**
 - Modify: `github_rank.py`（在 `clean_description()` 函式之後插入）
@@ -199,7 +199,7 @@ git commit -m "feat: GitHub 排行新增 is_english 與 google_translate 工具�
 
 ---
 
-## Task 2: `cache_is_valid()` 驗證 `translations`
+### Task 2: `cache_is_valid()` 驗證 `translations`
 
 **Files:**
 - Modify: `github_rank.py`（`cache_is_valid()` 函式內）
@@ -322,7 +322,7 @@ git commit -m "feat: 快取驗證閘納入 translations 欄位結構檢查"
 
 ---
 
-## Task 3: `translate_repos()`
+### Task 3: `translate_repos()`
 
 **Files:**
 - Modify: `github_rank.py`（在 `apply_moves()` 函式之後插入）
@@ -515,7 +515,7 @@ git commit -m "feat: translate_repos 為 GitHub 專案補中文描述並重用�
 
 ---
 
-## Task 4: `fetch_github_rank()` 串接翻譯流程
+### Task 4: `fetch_github_rank()` 串接翻譯流程
 
 **Files:**
 - Modify: `github_rank.py`（`fetch_github_rank()` 函式內）
@@ -594,6 +594,36 @@ git commit -m "feat: translate_repos 為 GitHub 專案補中文描述並重用�
         self.assertEqual(data["top"][0]["full_name"], "a/one")
         self.assertFalse(data["stale"])
 
+    def test_dropped_repo_translation_is_pruned_from_cache(self):
+        gh.save_cache(self.tmp, {
+            "updated_at": "2026-09-24 07:00",
+            "queries": {}, "ranks": {},
+            "translations": {
+                "a/gone": {"source": "old description", "zh": "舊譯文"},
+                "a/one": {"source": "d", "zh": "譯文"},
+            },
+        })
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate",
+                           side_effect=AssertionError("應重用快取")):
+            gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        cache = gh.load_cache(self.tmp)
+        self.assertNotIn("a/gone", cache["translations"])
+        self.assertIn("a/one", cache["translations"])
+
+    def test_translation_cache_stays_bounded_to_ranked_repos(self):
+        gh.save_cache(self.tmp, {
+            "updated_at": "2026-09-24 07:00",
+            "queries": {}, "ranks": {},
+            "translations": {
+                f"a/gone-{i}": {"source": "old", "zh": "舊"} for i in range(50)
+            },
+        })
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        self.assertEqual(set(gh.load_cache(self.tmp)["translations"]), {"a/one"})
+
     def test_move_field_survives_translation(self):
         gh.save_cache(self.tmp, {
             "updated_at": "2026-09-24 07:00",
@@ -635,11 +665,14 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe -m uni
 在 `hot = apply_moves(...)` 這行**之後**插入：
 
 ```python
-    translations = cache.get("translations") or {}
-    if not isinstance(translations, dict):
-        translations = {}
-    top = translate_repos(top, translations)
-    hot = translate_repos(hot, translations)
+    prior = cache.get("translations") or {}
+    if not isinstance(prior, dict):
+        prior = {}
+    top = translate_repos(top, prior)
+    hot = translate_repos(hot, prior)
+    # 只保留目前進榜 repo 的譯文，離榜者不累積（快取檔不會無限膨脹）
+    ranked = {r["full_name"] for r in top} | {r["full_name"] for r in hot}
+    translations = {name: prior[name] for name in ranked if name in prior}
 ```
 
 接著找到 `save_cache()` 呼叫：
@@ -664,6 +697,14 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe -m uni
         "translations": translations,
     })
 ```
+
+- [ ] **Step 3b: 檢查改動範圍**
+
+```powershell
+git diff -- github_rank.py
+```
+
+預期：僅 Task 4 Step 3 的兩處改動（`translations` 讀取與裁剪、`save_cache` 新增欄位），無其他無關變更
 
 - [ ] **Step 4: 執行測試確認通過**
 
@@ -690,7 +731,7 @@ git commit -m "feat: fetch_github_rank 串接描述翻譯並寫入快取 transla
 
 ---
 
-## Task 5: `gh_card_html()` 雙語輸出
+### Task 5: `gh_card_html()` 雙語輸出
 
 **Files:**
 - Modify: `github_rank.py`（`gh_card_html()` 函式內）
@@ -822,7 +863,7 @@ git commit -m "feat: GitHub 卡片中文描述為主、英文原文為輔雙語�
 
 ---
 
-## Task 6: README 說明與端到端驗證
+### Task 6: README 說明與端到端驗證
 
 **Files:**
 - Modify: `README.md`
