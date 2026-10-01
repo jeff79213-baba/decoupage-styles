@@ -523,11 +523,22 @@ GH_CSS = """
 
 
 def gh_card_html(rank, repo, show_date=False):
-    """單張 GitHub 排行卡：名次、名稱、名次升降、描述、語言／星數／fork／建立日期。"""
+    """單張 GitHub 排行卡：名次、名稱、名次升降、描述、語言／星數／fork／建立日期。
+
+    描述採雙語排版：有中文譯文時中文為主行、英文原文為 .orig 輔行；
+    譯文缺漏時退為單一英文摘要行。
+    """
     move = repo.get("move") or ""
     move_html = f"<span class='gh-move'>{html.escape(move)}</span>" if move else ""
     desc = repo.get("description") or ""
-    desc_html = f"<div class='summary'>{html.escape(desc)}</div>" if desc else ""
+    zh = repo.get("desc_zh") or ""
+    if zh:
+        desc_html = (f"<div class='summary'>{html.escape(zh)}</div>"
+                     f"<div class='orig'>{html.escape(desc)}</div>")
+    elif desc:
+        desc_html = f"<div class='summary'>{html.escape(desc)}</div>"
+    else:
+        desc_html = ""
     lang = repo.get("language") or ""
     lang_html = f"<span class='badge'>{html.escape(lang)}</span>" if lang else ""
     date_html = ""

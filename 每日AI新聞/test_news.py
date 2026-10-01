@@ -1850,6 +1850,69 @@ class TestBuildGithubHtml(unittest.TestCase):
         self.assertNotIn(hostile_desc, html)
         self.assertIn("safe&#x27; onmouseover=&#x27;alert(1)", html)
 
+    def card_with_zh(self, desc="An agent that grows with you", zh="一個會跟你成長的代理"):
+        repo = self.repo(desc=desc)
+        repo["desc_zh"] = zh
+        return gh.gh_card_html(1, repo)
+
+    def test_card_renders_chinese_in_summary(self):
+        html = self.card_with_zh()
+        self.assertIn("<div class='summary'>一個會跟你成長的代理</div>", html)
+
+    def test_card_renders_english_in_orig(self):
+        html = self.card_with_zh()
+        self.assertIn("<div class='orig'>An agent that grows with you</div>", html)
+
+    def test_card_summary_comes_before_orig(self):
+        html = self.card_with_zh()
+        self.assertLess(html.index("class='summary'"), html.index("class='orig'"))
+
+    def test_card_without_desc_zh_shows_english_only(self):
+        repo = self.repo()
+        self.assertNotIn("desc_zh", repo)
+        html = gh.gh_card_html(1, repo)
+        self.assertIn("<div class='summary'>An agent that grows with you</div>", html)
+        self.assertNotIn("class='orig'", html)
+
+    def test_card_with_empty_desc_zh_shows_english_only(self):
+        repo = self.repo()
+        repo["desc_zh"] = ""
+        html = gh.gh_card_html(1, repo)
+        self.assertNotIn("class='orig'", html)
+
+    def test_card_with_none_desc_zh_shows_english_only(self):
+        repo = self.repo()
+        repo["desc_zh"] = None
+        html = gh.gh_card_html(1, repo)
+        self.assertNotIn("class='orig'", html)
+
+    def test_card_escapes_html_in_chinese_translation(self):
+        html = self.card_with_zh(zh="<script>alert(1)</script>譯文")
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+
+    def test_card_escapes_single_quote_in_chinese_translation(self):
+        html = self.card_with_zh(zh="safe' onmouseover='alert(1)")
+        self.assertNotIn("onmouseover='", html)
+        self.assertIn("&#x27;", html)
+
+    def test_desc_zh_is_not_truncated(self):
+        # 譯文不做長度截斷：機器翻譯常比原文長，截斷屬後續可延伸項目
+        long_zh = "很長的譯文" * 40
+        html = self.card_with_zh(zh=long_zh)
+        self.assertIn(f"<div class='summary'>{long_zh}</div>", html)
+
+    def test_build_html_renders_both_languages(self):
+        repo = self.repo()
+        repo["desc_zh"] = "一個會跟你成長的代理"
+        html = gh.build_github_html(self.data(top=[repo]))
+        self.assertIn("一個會跟你成長的代理", html)
+        self.assertIn("class='orig'", html)
+
+    def test_build_html_without_desc_zh_has_no_orig(self):
+        html = gh.build_github_html(self.data(top=[self.repo()]))
+        self.assertNotIn("class='orig'", html)
+
 
 class TestGhCss(unittest.TestCase):
     def test_defines_card_classes(self):
