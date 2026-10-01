@@ -40,6 +40,14 @@ EXCLUDE_KEYWORDS = [
 
 UA = {"User-Agent": "daily-ai-news", "Accept": "application/vnd.github+json"}
 
+# Google 翻譯端點專用標頭：dict-chrome-ex 模仿瀏覽器，必須送瀏覽器 UA，
+# 不可沿用上面 GitHub API 導向的 UA（Accept: application/vnd.github+json
+# 會讓 Google 回空或失敗，且失敗是靜默的，只會讓頁面顯示英文）。
+TRANSLATE_UA = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+}
+
 
 def clean_description(text, limit=DESC_LIMIT):
     """壓平空白並截斷描述。GitHub description 為純文字，不需去除 HTML 標籤。"""
@@ -71,7 +79,8 @@ def is_english(text, threshold=0.5):
 def google_translate(text, src="en", dst="zh-TW"):
     """用 Google 免金鑰端點翻譯成繁體中文，失敗回傳原文字串。
 
-    依序嘗試 dict-chrome-ex 與 gtx 兩個 client，兩者都失敗才回傳原文。
+    依序嘗試 dict-chrome-ex 與 gtx 兩個 client，例外或空回應都視為該 client
+    失敗並續試下一個，兩個都失敗才回傳原文。
     """
     if not text:
         return ""
@@ -79,11 +88,16 @@ def google_translate(text, src="en", dst="zh-TW"):
     for client in ("dict-chrome-ex", "gtx"):
         params = {"client": client, "sl": src, "tl": dst, "dt": "t", "q": text}
         try:
-            r = requests.get(url, params=params, headers=UA, timeout=15)
+            r = requests.get(url, params=params, headers=TRANSLATE_UA, timeout=15)
             r.raise_for_status()
             parts = r.json()[0]
-            return "".join(p[0] for p in parts if p and p[0])
-        except Exception:
+            out = "".join(p[0] for p in parts if p and p[0])
+            # 與 fetch_news.google_translate 的差異：空回應不直接 return，
+            # 否則 join 出 "" 會短路掉第二個 client，非空原文就被清成空字串。
+            if out:
+                return out
+        except Exception as e:
+            print(f"  [GitHub] 描述翻譯失敗（{client}）: {e}")
             continue
     return text
 

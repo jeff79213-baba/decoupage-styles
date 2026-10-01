@@ -456,15 +456,16 @@ class TestGithubIsEnglish(unittest.TestCase):
         self.assertFalse(gh.is_english("12345 !!! ---"))
 
     def test_threshold_is_respected(self):
-        title = "AI toolkit 繁體中文翻譯工具"
-        self.assertTrue(gh.is_english(title, 0.5))
-        self.assertFalse(gh.is_english(title, 0.8))
+        text = "AI toolkit 繁體中文翻譯工具"
+        self.assertTrue(gh.is_english(text, 0.5))
+        self.assertFalse(gh.is_english(text, 0.8))
 
     def test_mostly_chinese_with_latin_brand_is_not_english(self):
         self.assertFalse(gh.is_english("OpenAI 開放新的模型 API 與相關應用範例"))
 
     def test_mostly_english_with_chinese_brand_is_english(self):
-        self.assertTrue(gh.is_english("The new OpenAI model is here"))
+        # 23 個拉丁字母 / 5 個漢字 = 0.821：含真實漢字，仍以拉丁字母為主
+        self.assertTrue(gh.is_english("以 LangChain 為核心的 agent framework"))
 
 
 class _FakeGoogleResponse:
@@ -497,18 +498,77 @@ class TestGithubGoogleTranslate(unittest.TestCase):
             self.assertEqual(gh.google_translate("source"), "譯文")
         self.assertEqual(calls, ["dict-chrome-ex", "gtx"])
 
+    def test_empty_payload_falls_through_to_second_client(self):
+        calls = []
+
+        def get(url, params=None, headers=None, timeout=None):
+            calls.append(params["client"])
+            if params["client"] == "dict-chrome-ex":
+                return _FakeGoogleResponse([[]])
+            return _FakeGoogleResponse([[["譯文"]]])
+
+        with mock.patch.object(gh.requests, "get", side_effect=get):
+            self.assertEqual(gh.google_translate("source"), "譯文")
+        self.assertEqual(calls, ["dict-chrome-ex", "gtx"])
+
+    def test_all_segments_empty_falls_through_to_second_client(self):
+        calls = []
+
+        def get(url, params=None, headers=None, timeout=None):
+            calls.append(params["client"])
+            if params["client"] == "dict-chrome-ex":
+                return _FakeGoogleResponse([[None, [], ["", "x", None, None]]])
+            return _FakeGoogleResponse([[["譯文"]]])
+
+        with mock.patch.object(gh.requests, "get", side_effect=get):
+            self.assertEqual(gh.google_translate("source"), "譯文")
+        self.assertEqual(calls, ["dict-chrome-ex", "gtx"])
+
+    def test_empty_payload_from_both_clients_returns_original(self):
+        with mock.patch.object(gh.requests, "get",
+                               return_value=_FakeGoogleResponse([[]])) as get:
+            self.assertEqual(gh.google_translate("source text"), "source text")
+        self.assertEqual(get.call_count, 2)
+
     def test_returns_original_when_all_clients_fail(self):
         with mock.patch.object(gh.requests, "get", side_effect=RuntimeError("down")):
             self.assertEqual(gh.google_translate("source text"), "source text")
 
-    def test_empty_text_returns_empty_string(self):
-        self.assertEqual(gh.google_translate(""), "")
+    def test_sends_browser_user_agent_not_github_accept(self):
+        with mock.patch.object(gh.requests, "get",
+                               return_value=_FakeGoogleResponse([[["譯文"]]])) as get:
+            gh.google_translate("source")
+        headers = get.call_args.kwargs["headers"]
+        self.assertEqual(headers["User-Agent"], gh.TRANSLATE_UA["User-Agent"])
+        self.assertIn("Mozilla/5.0", headers["User-Agent"])
+        self.assertNotIn("Accept", headers)
+        self.assertNotIn("daily-ai-news", headers["User-Agent"])
 
-    def test_targets_zh_tw(self):
+    def test_empty_text_returns_empty_string(self):
+        with mock.patch.object(gh.requests, "get") as get:
+            self.assertEqual(gh.google_translate(""), "")
+        get.assert_not_called()
+
+    def test_targets_zh_tw_by_default(self):
         payload = [[["譯文"]]]
         with mock.patch.object(gh.requests, "get", return_value=_FakeGoogleResponse(payload)) as get:
             gh.google_translate("source")
-        self.assertEqual(get.call_args.kwargs["params"]["tl"], "zh-TW")
+        kwargs = get.call_args.kwargs
+        self.assertEqual(kwargs["params"]["tl"], "zh-TW")
+        self.assertEqual(kwargs["params"]["sl"], "en")
+        self.assertEqual(kwargs["params"]["dt"], "t")
+        self.assertEqual(kwargs["params"]["q"], "source")
+        self.assertEqual(kwargs["timeout"], 15)
+
+    def test_dst_argument_overrides_target_language(self):
+        payload = [[["译文"]]]
+        with mock.patch.object(gh.requests, "get", return_value=_FakeGoogleResponse(payload)) as get:
+            gh.google_translate("source", dst="zh-CN")
+        kwargs = get.call_args.kwargs
+        self.assertEqual(kwargs["params"]["tl"], "zh-CN")
+        self.assertEqual(kwargs["params"]["sl"], "en")
+        self.assertEqual(kwargs["params"]["dt"], "t")
+        self.assertEqual(kwargs["timeout"], 15)
 
 
 class TestIsExcluded(unittest.TestCase):
