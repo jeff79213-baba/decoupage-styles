@@ -974,8 +974,11 @@ class TestCacheIsValid(unittest.TestCase):
 
     def test_cache_written_by_fetch_github_rank_is_valid(self):
         now = datetime(2026, 9, 25, 7, 0, tzinfo=TW)
+        # 翻譯 stub 成回傳原文，否則 fetch_github_rank 會真的連 Google 翻譯端點
         with mock.patch.object(gh, "search_repos",
-                               return_value=([gh_repo()], 'W/"e"')):
+                               return_value=([gh_repo()], 'W/"e"')), \
+                mock.patch.object(gh, "google_translate",
+                                  side_effect=lambda t, *a, **k: t):
             gh.fetch_github_rank(now=now, cache_path=self.tmp)
         self.assertTrue(gh.cache_is_valid(gh.load_cache(self.tmp)))
 
@@ -1109,7 +1112,21 @@ class TestFetchGithubRank(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "_tmp_gh_rank.json")
+        # 先清掉上一輪（可能被中斷）殘留的快取與暫存檔，避免跨輪污染，
+        # 也避免殘留檔讓測試誤判為「有舊快取可用」。
+        for leftover in (self.tmp, self.tmp + ".tmp"):
+            if os.path.exists(leftover):
+                os.remove(leftover)
         self.addCleanup(lambda: os.path.exists(self.tmp) and os.remove(self.tmp))
+        self.addCleanup(lambda: os.path.exists(self.tmp + ".tmp")
+                        and os.remove(self.tmp + ".tmp"))
+        # 整個類別一律 stub 翻譯，讓單元測試不連 Google 端點：套件必須離線且可重現，
+        # 不能被 429、斷網或端點延遲影響。stub 回傳原文，等同正式環境「翻譯失敗」的
+        # 實際行為；需要真的拿到譯文的測試會在方法內另外覆蓋這個 patch。
+        translate_patch = mock.patch.object(
+            gh, "google_translate", side_effect=lambda t, *a, **k: t)
+        translate_patch.start()
+        self.addCleanup(translate_patch.stop)
         self.now = datetime(2026, 9, 25, 7, 0, tzinfo=TW)
 
     def ok(self, repos, etag='W/"e"'):
@@ -1371,8 +1388,11 @@ class TestFetchGithubRank(unittest.TestCase):
         self.assertIn("translations", gh.load_cache(self.tmp))
 
     def test_translation_failure_still_returns_repos(self):
+        # 正式環境翻譯失敗時 google_translate 回傳的是「原文」而非空字串，
+        # 這裡刻意模擬那條路徑（translate_repos 判定 zh == desc 就不寫回快取）。
         with self.ok([gh_repo("a/one", 500, 3)]), \
-                mock.patch("github_rank.google_translate", return_value=""):
+                mock.patch.object(gh, "google_translate",
+                                  side_effect=lambda t, *a, **k: t):
             data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
         self.assertEqual(data["top"][0]["desc_zh"], "")
         self.assertEqual(data["top"][0]["full_name"], "a/one")
@@ -1427,6 +1447,33 @@ class TestFetchGithubRank(unittest.TestCase):
         for entry in cache["queries"].values():
             for cached_repo in entry["repos"]:
                 self.assertNotIn("desc_zh", cached_repo)
+
+    def test_hot_only_repo_translation_is_cached_after_prune(self):
+        # 只有 recent 查詢回資料，star 榜必然是空的，專案只存在於爆款榜。
+        # 這是關鍵：若專案同時在兩榜，star 榜那次的呼叫就會先寫進共用的快取物件，
+        # 掩蓋「hot 用 dict(prior) 複製」或「裁切只留 top」這兩種退化。
+        successful = {
+            "topic:ai topic:llm topic:agent stars:>50 "
+            "created:>=2026-06-27": [gh_repo("a/hotonly", 700, 3)],
+        }
+
+        def search(query, etag=None):
+            if query in successful:
+                return successful[query], None
+            return None, None
+
+        with mock.patch.object(gh, "search_repos", side_effect=search), \
+                mock.patch.object(gh, "google_translate", return_value="譯文") as m:
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        cache = gh.load_cache(self.tmp)
+        self.assertEqual(data["top"], [])
+        self.assertEqual([r["full_name"] for r in data["hot"]], ["a/hotonly"])
+        # star 榜空的是因為查不到，不該因此多翻譯一次
+        self.assertEqual(m.call_count, 1)
+        self.assertEqual(data["hot"][0]["desc_zh"], "譯文")
+        # 譯文必須真的寫回快取：只在 top 欄的裁切會把它當成離榜專案丟掉，
+        # 導致往後每次執行都要重新翻譯（多打網路請求 + 譯文無聲流失）。
+        self.assertEqual(cache["translations"]["a/hotonly"], {"source": "d", "zh": "譯文"})
 
 
 class TestTranslateRepos(unittest.TestCase):
