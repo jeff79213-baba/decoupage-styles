@@ -4,6 +4,8 @@
 """
 import sys
 import os
+import io
+import contextlib
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
@@ -1371,10 +1373,19 @@ class TestTranslateRepos(unittest.TestCase):
         self.assertEqual(m.call_count, 0)
 
     def test_empty_description_not_translated(self):
+        # 同時埋兩個 key：守衛若被拿掉，查詢鍵會是 full_name（owner/repo）
+        # 或 `name = repo.get("full_name") or ""` 退化後的空字串，兩者都會命中，
+        # desc_zh 就會被舊譯文蓋掉而失敗——此測試因此真的能辨識守衛。
+        translations = {"owner/repo": {"source": "", "zh": "不該被重用的譯文"},
+                        "": {"source": "", "zh": "不該被重用的譯文"}}
+        before = {k: dict(v) for k, v in translations.items()}
         with mock.patch("github_rank.google_translate",
-                        side_effect=AssertionError("不該呼叫翻譯")):
-            out = gh.translate_repos([self.repo(desc="")], {})
+                        side_effect=AssertionError("不該呼叫翻譯")) as m:
+            out = gh.translate_repos([self.repo(desc="")], translations)
         self.assertEqual(out[0]["desc_zh"], "")
+        self.assertEqual(m.call_count, 0)
+        # 空描述不該動到快取（既不重用也不寫回）
+        self.assertEqual(translations, before)
 
     def test_translation_failure_leaves_desc_zh_empty(self):
         translations = {}
@@ -1399,6 +1410,52 @@ class TestTranslateRepos(unittest.TestCase):
         self.assertEqual(translations["owner/repo"],
                          {"source": "An agent that grows with you", "zh": "譯文"})
 
+    def test_non_dict_translations_still_translates(self):
+        # 容器非 dict（手改壞的快取）→ 當作空 dict，仍須正常翻譯且不丟例外。
+        # 若拿掉 isinstance 守衛，list 會被 .get() 打中 AttributeError。
+        with mock.patch("github_rank.google_translate", return_value="譯文") as m:
+            out = gh.translate_repos([self.repo()], [])
+        self.assertEqual(out[0]["desc_zh"], "譯文")
+        self.assertEqual(m.call_count, 1)
+
+    def test_non_dict_translations_warns_about_lost_writes(self):
+        # 非 dict 無法原地更新，譯文不會寫回——這是靜默資料損失，必須有提示行，
+        # 否則看起來像翻譯成功卻永遠不被快取。
+        buf = io.StringIO()
+        with mock.patch("github_rank.google_translate", return_value="譯文"), \
+                contextlib.redirect_stdout(buf):
+            gh.translate_repos([self.repo()], [])
+        self.assertIn("[GitHub]", buf.getvalue())
+        self.assertIn("translations", buf.getvalue())
+
+    def test_dict_translations_emits_no_warning(self):
+        buf = io.StringIO()
+        with mock.patch("github_rank.google_translate", return_value="譯文"), \
+                contextlib.redirect_stdout(buf):
+            gh.translate_repos([self.repo()], {})
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_repo_without_name_or_description_is_safe(self):
+        # parse_repo 會擋掉沒有 full_name 的 repo，但 translate_repos 仍不該拋例外。
+        repo = self.repo(desc="")
+        del repo["full_name"]
+        with mock.patch("github_rank.google_translate",
+                        side_effect=AssertionError("不該呼叫翻譯")) as m:
+            out = gh.translate_repos([repo], {})
+        self.assertEqual(out[0]["desc_zh"], "")
+        self.assertEqual(m.call_count, 0)
+
+    def test_missing_full_name_never_writes_none_cache_key(self):
+        # `or ""` 是防止 None 快取鍵的唯一防線：cache_is_valid 要求 key 為 str，
+        # None 鍵會讓整份快取被判無效而每次全清。
+        repo = self.repo()
+        del repo["full_name"]
+        translations = {}
+        with mock.patch("github_rank.google_translate", return_value="譯文"):
+            out = gh.translate_repos([repo], translations)
+        self.assertEqual(out[0]["desc_zh"], "譯文")
+        self.assertEqual(list(translations.keys()), [""])
+
     def test_does_not_mutate_input_repo(self):
         repo = self.repo()
         with mock.patch("github_rank.google_translate", return_value="譯文"):
@@ -1406,7 +1463,11 @@ class TestTranslateRepos(unittest.TestCase):
         self.assertNotIn("desc_zh", repo)
 
     def test_empty_repos_returns_empty_list(self):
-        self.assertEqual(gh.translate_repos([], {}), [])
+        # 單看回傳值分辨不了 `[] or []` 與 `[]`，所以另外釘住「零網路請求」。
+        with mock.patch("github_rank.google_translate",
+                        side_effect=AssertionError("不該呼叫翻譯")) as m:
+            self.assertEqual(gh.translate_repos([], {}), [])
+        self.assertEqual(m.call_count, 0)
 
     def test_none_repos_returns_empty_list(self):
         self.assertEqual(gh.translate_repos(None, {}), [])

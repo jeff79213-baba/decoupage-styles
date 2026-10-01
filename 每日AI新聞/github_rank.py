@@ -261,9 +261,15 @@ def translate_repos(repos, translations):
     3. 非英文 → desc_zh 留空，不翻譯
     4. 其餘 → 呼叫 google_translate，成功則寫入 translations；失敗則不寫入（下次重試）
 
+    translations 非 dict（手改壞的快取）時視為空 dict 並印出警告。
+
     回傳新的 repo dict 列表，不修改傳入的 dict。
     """
-    translations = translations if isinstance(translations, dict) else {}
+    if not isinstance(translations, dict):
+        # 非 dict 無法原地更新，只能捨棄。不提示的話譯文只會出現在本次輸出、
+        # 完全不寫回，看起來像翻譯成功卻永遠不被快取，是靜默的資料損失。
+        print("  [GitHub] translations 快取結構異常（非 dict），本次譯文不會寫回")
+        translations = {}
     out = []
     for repo in repos or []:
         item = dict(repo)
