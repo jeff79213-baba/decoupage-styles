@@ -480,6 +480,15 @@ def fetch_github_rank(now=None, cache_path=CACHE_FILE):
     top = apply_moves(top, rank_moves([r["full_name"] for r in top], prev_top))
     hot = apply_moves(hot, rank_moves([r["full_name"] for r in hot], prev_hot))
 
+    prior = cache.get("translations") or {}
+    if not isinstance(prior, dict):
+        prior = {}
+    top = translate_repos(top, prior)
+    hot = translate_repos(hot, prior)
+    # 只保留目前進榜 repo 的譯文，離榜者不累積（快取檔不會無限膨脹）
+    ranked = {r["full_name"] for r in top} | {r["full_name"] for r in hot}
+    translations = {name: prior[name] for name in ranked if name in prior}
+
     stale = failed == len(plan)
     updated_at = cache.get("updated_at") if stale else now.strftime("%Y-%m-%d %H:%M")
     stale = bool(stale and updated_at)
@@ -489,6 +498,7 @@ def fetch_github_rank(now=None, cache_path=CACHE_FILE):
         "queries": new_queries,
         "ranks": {"top": [r["full_name"] for r in top],
                   "hot": [r["full_name"] for r in hot]},
+        "translations": translations,
     })
 
     note = f"（{unchanged} 組未變更、{failed} 組失敗）" if (unchanged or failed) else ""

@@ -1314,6 +1314,120 @@ class TestFetchGithubRank(unittest.TestCase):
             gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
         self.assertEqual(m.call_args_list[0][0][1], 'W/"e"')
 
+    def test_top_and_hot_repos_get_desc_zh(self):
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        for section in (data["top"], data["hot"]):
+            for repo in section:
+                self.assertEqual(repo["desc_zh"], "譯文")
+
+    def test_description_field_remains_english(self):
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        for repo in data["top"]:
+            self.assertEqual(repo["description"], "d")
+
+    def test_writes_translations_to_cache(self):
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        cache = gh.load_cache(self.tmp)
+        self.assertIn("translations", cache)
+        self.assertEqual(cache["translations"]["a/one"], {"source": "d", "zh": "譯文"})
+
+    def test_cache_written_with_translations_is_valid(self):
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        self.assertTrue(gh.cache_is_valid(gh.load_cache(self.tmp)))
+
+    def test_second_run_reuses_cached_translation(self):
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        with self.ok(None), \
+                mock.patch("github_rank.google_translate",
+                           side_effect=AssertionError("不該重新翻譯")) as m:
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        self.assertEqual(data["top"][0]["desc_zh"], "譯文")
+        self.assertEqual(m.call_count, 0)
+
+    def test_old_cache_without_translations_is_reused(self):
+        gh.save_cache(self.tmp, {
+            "updated_at": "2026-09-24 07:00",
+            "queries": {"topic_ai": {"etag": 'W/"e"', "repos": [gh_repo("a/one", 500, 3)]},
+                        "topic_llm": {"etag": 'W/"e"', "repos": []},
+                        "topic_agent": {"etag": 'W/"e"', "repos": []},
+                        "recent": {"etag": 'W/"e"', "repos": []}},
+            "ranks": {"top": ["a/one"], "hot": []},
+        })
+        self.assertNotIn("translations", gh.load_cache(self.tmp))
+        with self.ok(None), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        self.assertEqual(data["top"][0]["desc_zh"], "譯文")
+        self.assertIn("translations", gh.load_cache(self.tmp))
+
+    def test_translation_failure_still_returns_repos(self):
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value=""):
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        self.assertEqual(data["top"][0]["desc_zh"], "")
+        self.assertEqual(data["top"][0]["full_name"], "a/one")
+        self.assertFalse(data["stale"])
+
+    def test_dropped_repo_translation_is_pruned_from_cache(self):
+        gh.save_cache(self.tmp, {
+            "updated_at": "2026-09-24 07:00",
+            "queries": {}, "ranks": {},
+            "translations": {
+                "a/gone": {"source": "old description", "zh": "舊譯文"},
+                "a/one": {"source": "d", "zh": "譯文"},
+            },
+        })
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate",
+                           side_effect=AssertionError("應重用快取")):
+            gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        cache = gh.load_cache(self.tmp)
+        self.assertNotIn("a/gone", cache["translations"])
+        self.assertIn("a/one", cache["translations"])
+
+    def test_translation_cache_stays_bounded_to_ranked_repos(self):
+        gh.save_cache(self.tmp, {
+            "updated_at": "2026-09-24 07:00",
+            "queries": {}, "ranks": {},
+            "translations": {
+                f"a/gone-{i}": {"source": "old", "zh": "舊"} for i in range(50)
+            },
+        })
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        self.assertEqual(set(gh.load_cache(self.tmp)["translations"]), {"a/one"})
+
+    def test_move_field_survives_translation(self):
+        gh.save_cache(self.tmp, {
+            "updated_at": "2026-09-24 07:00",
+            "queries": {}, "ranks": {"top": ["a/old", "a/one"], "hot": []},
+        })
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        self.assertEqual(data["top"][0]["move"], "↑1")
+        self.assertEqual(data["top"][0]["desc_zh"], "譯文")
+
+    def test_desc_zh_not_written_to_query_repos_cache(self):
+        with self.ok([gh_repo("a/one", 500, 3)]), \
+                mock.patch("github_rank.google_translate", return_value="譯文"):
+            gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        cache = gh.load_cache(self.tmp)
+        for entry in cache["queries"].values():
+            for cached_repo in entry["repos"]:
+                self.assertNotIn("desc_zh", cached_repo)
+
 
 class TestTranslateRepos(unittest.TestCase):
     def repo(self, name="owner/repo", desc="An agent that grows with you"):
