@@ -1024,6 +1024,54 @@ class TestCacheIsValid(unittest.TestCase):
     def test_integer_updated_at_is_invalid(self):
         self.assertFalse(gh.cache_is_valid({"queries": {}, "updated_at": 1}))
 
+    def test_missing_translations_key_is_valid(self):
+        self.assertTrue(gh.cache_is_valid({"queries": {}}))
+
+    def test_empty_translations_is_valid(self):
+        self.assertTrue(gh.cache_is_valid({"queries": {}, "translations": {}}))
+
+    def test_well_formed_translations_is_valid(self):
+        cache = {"queries": {}, "translations": {
+            "owner/repo": {"source": "An agent", "zh": "一個代理"}}}
+        self.assertTrue(gh.cache_is_valid(cache))
+
+    def test_translations_list_is_invalid(self):
+        self.assertFalse(gh.cache_is_valid({"queries": {}, "translations": []}))
+
+    def test_translation_entry_string_is_invalid(self):
+        cache = {"queries": {}, "translations": {"owner/repo": "bad"}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_translation_missing_source_is_invalid(self):
+        cache = {"queries": {}, "translations": {"owner/repo": {"zh": "一個代理"}}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_translation_with_non_string_zh_is_invalid(self):
+        cache = {"queries": {}, "translations": {
+            "owner/repo": {"source": "An agent", "zh": 123}}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_translation_key_non_string_is_invalid(self):
+        cache = {"queries": {}, "translations": {7: {"source": "a", "zh": "b"}}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_translation_nested_value_list_is_invalid(self):
+        cache = {"queries": {}, "translations": {"owner/repo": ["An agent", "一個代理"]}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_translation_with_dict_source_is_invalid(self):
+        cache = {"queries": {}, "translations": {
+            "owner/repo": {"source": {"text": "An agent"}, "zh": "一個代理"}}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_translation_with_dict_zh_is_invalid(self):
+        cache = {"queries": {}, "translations": {
+            "owner/repo": {"source": "An agent", "zh": {"zh": "一個代理"}}}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_translations_string_is_invalid(self):
+        self.assertFalse(gh.cache_is_valid({"queries": {}, "translations": "bad"}))
+
 
 class TestFetchQueryCached(unittest.TestCase):
     def test_ok_returns_fresh_repos(self):

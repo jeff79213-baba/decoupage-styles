@@ -272,6 +272,8 @@ def cache_is_valid(data):
     repos 必須為 dict 元素清單且每筆 full_name 為 str、stars 為 int，
     etag（若存在）為 str 或 None；ranks（若存在）為 dict，其每個值為 str 清單；
     updated_at（若存在）為 str 或 None。
+    translations 為選用欄位：dict，key 為 str（full_name），value 為
+    {"source": str, "zh": str}。缺此欄位視為合法（向後相容舊快取）。
     結構不符的快取一律不可信，必須整份捨棄而非修修补補——否則會沿用不可信的
     ETag，導致 304 命中後把壞資料當成最新資料寫回。
     """
@@ -309,6 +311,18 @@ def cache_is_valid(data):
                 if not isinstance(names, list):
                     return False
                 if any(not isinstance(name, str) for name in names):
+                    return False
+
+        if "translations" in data:
+            translations = data["translations"]
+            if not isinstance(translations, dict):
+                return False
+            for name, entry in translations.items():
+                if not isinstance(name, str) or not isinstance(entry, dict):
+                    return False
+                if not isinstance(entry.get("source"), str):
+                    return False
+                if not isinstance(entry.get("zh"), str):
                     return False
 
         updated_at = data.get("updated_at")
