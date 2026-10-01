@@ -1475,6 +1475,62 @@ class TestFetchGithubRank(unittest.TestCase):
         # 導致往後每次執行都要重新翻譯（多打網路請求 + 譯文無聲流失）。
         self.assertEqual(cache["translations"]["a/hotonly"], {"source": "d", "zh": "譯文"})
 
+    def test_top_only_repo_translation_survives_prune(self):
+        # 只有 topic_ai 回資料，recent 查詢失敗，專案只存在於星數榜。
+        # 這是 test_hot_only_repo_translation_is_cached_after_prune 的鏡像，
+        # 專門釘住裁切公式的 top 側：hot 側有測試護著，top 側若退化成只保留
+        # hot 榜，top-only 專案的譯文會被當成離榜專案丟掉，每次執行都重新翻譯。
+        successful = {
+            "topic:ai stars:>1000": [gh_repo("a/toponly", 900, 200)],
+        }
+
+        def search(query, etag=None):
+            if query in successful:
+                return successful[query], None
+            return None, None
+
+        with mock.patch.object(gh, "search_repos", side_effect=search), \
+                mock.patch.object(gh, "google_translate", return_value="譯文") as m:
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        cache = gh.load_cache(self.tmp)
+        self.assertEqual([r["full_name"] for r in data["top"]], ["a/toponly"])
+        self.assertEqual(data["hot"], [])
+        # 爆款榜空的是因為查不到，該次 translate_repos 不該多翻譯一次
+        self.assertEqual(m.call_count, 1)
+        self.assertEqual(data["top"][0]["desc_zh"], "譯文")
+        # 譯文必須真的寫回快取：裁切只留 hot 榜時會把它丟掉，
+        # 導致往後每次執行都要重新翻譯（多打網路請求 + 譯文無聲流失）。
+        self.assertEqual(cache["translations"]["a/toponly"], {"source": "d", "zh": "譯文"})
+
+    def test_both_boards_share_one_translations_object(self):
+        # 兩榜都非空且是不同專案，「共用同一個快取物件」才有意義：
+        # 若某次呼叫傳的是 dict(prior) 複本，那次翻譯寫進的譯文會隨複本被丟掉，
+        # 永遠不寫回快取（譯文無聲流失 + 每天重複打網路請求）。
+        successful = {
+            "topic:ai stars:>1000": [gh_repo("a/toponly", 900, 200)],
+            "topic:ai topic:llm topic:agent stars:>50 "
+            "created:>=2026-06-27": [gh_repo("a/hotonly", 700, 3)],
+        }
+
+        def search(query, etag=None):
+            if query in successful:
+                return successful[query], None
+            return None, None
+
+        with mock.patch.object(gh, "search_repos", side_effect=search), \
+                mock.patch.object(gh, "google_translate", return_value="譯文"), \
+                mock.patch.object(gh, "translate_repos",
+                                  wraps=gh.translate_repos) as translate:
+            data = gh.fetch_github_rank(now=self.now, cache_path=self.tmp)
+        self.assertEqual(len(data["top"]), 1)
+        self.assertEqual(len(data["hot"]), 1)
+        # 兩榜都會呼叫 translate_repos（即使某一榜是空的清單也會呼叫）
+        self.assertEqual(translate.call_count, 2)
+        first, second = (c.args[1] for c in translate.call_args_list)
+        self.assertIs(first, second)
+        # 共用同一個物件的另一個證據：兩榜的譯文最後都落在它裡面
+        self.assertEqual(set(first), {"a/toponly", "a/hotonly"})
+
 
 class TestTranslateRepos(unittest.TestCase):
     def repo(self, name="owner/repo", desc="An agent that grows with you"):
