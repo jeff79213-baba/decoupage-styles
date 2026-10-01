@@ -16,6 +16,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 import requests
 import feedparser
+import github_rank
 
 OUT_FILE = "index.html"
 TAIWAN_TZ = timezone(timedelta(hours=8))
@@ -417,7 +418,12 @@ def build_health_html(latest, theme_title, theme_desc, theme_items):
     return sec
 
 
-def build_page_html(results, agent_items, generated_at, health=None):
+def build_page_html(results, agent_items, generated_at, health=None, github_data=None):
+    try:
+        github_frag = github_rank.build_github_html(github_data)
+    except Exception as e:
+        print(f"  [GitHub] HTML 產生失敗（不影響新聞輸出）: {e}")
+        github_frag = "<section><h2>GitHub 熱門</h2><p>今天抓不到 GitHub 資料，請稍後再試。</p></section>"
     if health:
         health_frag = build_health_html(health.get("latest") or [], health.get("theme_title"),
                                         health.get("theme_desc"), health.get("theme_items") or [])
@@ -451,18 +457,19 @@ def build_page_html(results, agent_items, generated_at, health=None):
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>每日新聞</title>
-<style>{CSS}</style>
+<style>{CSS}{github_rank.GH_CSS}</style>
 </head>
 <body>
 <div class="wrap">
 <header>
   <h1>📰 每日新聞</h1>
-  <div class="date">更新時間：{html.escape(generated_at)}　｜　AI Agent 欄來源：Google News、數位時代 + 品牌關鍵字搜尋</div>
+  <div class="date">更新時間：{html.escape(generated_at)}　｜　AI Agent 欄來源：Google News、數位時代 + 品牌關鍵字搜尋　｜　GitHub 欄來源：GitHub Search API</div>
 </header>
 <div class="tabs">
   <button type="button" class="tab active" data-tab="ai-news" onclick="switchTab('ai-news')">AI 新聞</button>
   <button type="button" class="tab" data-tab="ai-agent" onclick="switchTab('ai-agent')">AI Agent</button>
   <button type="button" class="tab" data-tab="health" onclick="switchTab('health')">健康</button>
+  <button type="button" class="tab" data-tab="github" onclick="switchTab('github')">GitHub 熱門</button>
 </div>
 <div id="ai-news" class="panel active">
 {''.join(general)}
@@ -473,7 +480,10 @@ def build_page_html(results, agent_items, generated_at, health=None):
 <div id="health" class="panel">
 {health_frag}
 </div>
-<footer>由 fetch_news.py 自動產生　・　每日自動更新　・　健康欄來源：康健</footer>
+<div id="github" class="panel">
+{github_frag}
+</div>
+<footer>由 fetch_news.py 自動產生　・　每日自動更新　・　健康欄來源：康健　・　GitHub 欄來源：GitHub Search API</footer>
 </div>
 <script>
 function switchTab(id){{
@@ -486,8 +496,8 @@ function switchTab(id){{
     return page
 
 
-def render_html(results, agent_items, generated_at, health=None):
-    page = build_page_html(results, agent_items, generated_at, health)
+def render_html(results, agent_items, generated_at, health=None, github_data=None):
+    page = build_page_html(results, agent_items, generated_at, health, github_data)
     with open(OUT_FILE, "w", encoding="utf-8") as f:
         f.write(page)
     total = sum(len(v) for v in results.values()) + len(agent_items)
@@ -521,13 +531,25 @@ def main():
     ch_theme_title, ch_theme_desc, ch_theme_items = fetch_ch_theme()
     health = {"latest": ch_latest, "theme_title": ch_theme_title,
               "theme_desc": ch_theme_desc, "theme_items": ch_theme_items}
+    print("▸ 抓取 GitHub 熱門專案…")
+    try:
+        gh_data = github_rank.fetch_github_rank()
+        if not isinstance(gh_data, dict):
+            raise ValueError("GitHub 回傳格式不正確")
+    except Exception as e:
+        print(f"  [GitHub] 抓取失敗（不影響新聞輸出）: {e}")
+        gh_data = {}
     generated_at = datetime.now(TAIWAN_TZ).strftime("%Y-%m-%d %H:%M")
-    render_html(results, agent_items, generated_at, health)
+    render_html(results, agent_items, generated_at, health, gh_data)
 
     sources = [f["name"] for f in FEEDS] + [f["name"] for f in AGENT_FEEDS] + ["Google News"]
     ok = sum(1 for name in sources if source_items.get(name))
     total = sum(len(v) for v in results.values()) + len(agent_items) + len(ch_latest) + len(ch_theme_items)
-    line = f"[{generated_at}] 完成：{ok}/{len(sources)} 來源成功，共 {total} 則\n"
+    gh_top = len(gh_data.get("top") or [])
+    gh_hot = len(gh_data.get("hot") or [])
+    gh_note = "（沿用舊資料）" if gh_data.get("stale") else ""
+    line = (f"[{generated_at}] 完成：{ok}/{len(sources)} 來源成功，共 {total} 則；"
+            f"GitHub 欄：星數榜 {gh_top} 則、爆款榜 {gh_hot} 則{gh_note}\n")
     with open("run_log.txt", "a", encoding="utf-8") as f:
         f.write(line)
 

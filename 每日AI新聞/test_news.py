@@ -1294,5 +1294,73 @@ class TestGhCss(unittest.TestCase):
             self.assertIn(cls, gh.GH_CSS)
 
 
+class TestPageWithGithubTab(unittest.TestCase):
+    def gh_data(self):
+        return {"top": [{"full_name": "owner/repo", "html_url": "https://github.com/owner/repo",
+                         "description": "d", "language": "Python", "stars": 100,
+                         "forks": 1, "created_at": "2026-08-30T00:00:00Z", "move": ""}],
+                "hot": [], "hot_days": 30, "updated_at": "2026-09-25 07:00", "stale": False}
+
+    def test_tab_button_present(self):
+        html = fn.build_page_html({}, [], "2026-09-25 07:00", github_data=self.gh_data())
+        self.assertIn('data-tab="github"', html)
+        self.assertIn("switchTab('github')", html)
+        self.assertIn("GitHub 熱門", html)
+
+    def test_panel_present_and_hidden_by_default(self):
+        html = fn.build_page_html({}, [], "2026-09-25 07:00", github_data=self.gh_data())
+        self.assertIn('id="github" class="panel"', html)
+
+    def test_panel_active_only_for_ai_news(self):
+        html = fn.build_page_html({}, [], "2026-09-25 07:00", github_data=self.gh_data())
+        self.assertIn('class="panel active"', html)
+        self.assertNotIn('id="github" class="panel active"', html)
+
+    def test_repo_rendered_in_page(self):
+        html = fn.build_page_html({}, [], "2026-09-25 07:00", github_data=self.gh_data())
+        self.assertIn("https://github.com/owner/repo", html)
+        self.assertIn("owner/repo", html)
+        self.assertIn("gh-rank", html)
+
+    def test_github_css_injected(self):
+        html = fn.build_page_html({}, [], "2026-09-25 07:00", github_data=self.gh_data())
+        self.assertIn(".gh-rank", html)
+
+    def test_none_github_data_shows_empty_state(self):
+        html = fn.build_page_html({}, [], "2026-09-25 07:00")
+        self.assertIn("今天抓不到 GitHub 資料，請稍後再試。", html)
+
+    def test_source_note_in_header_and_footer(self):
+        html = fn.build_page_html({}, [], "2026-09-25 07:00", github_data=self.gh_data())
+        self.assertEqual(html.count("GitHub 欄來源：GitHub Search API"), 2)
+
+    def test_existing_tabs_untouched(self):
+        html = fn.build_page_html({}, [], "2026-09-25 07:00", github_data=self.gh_data())
+        for tab in ('data-tab="ai-news"', 'data-tab="ai-agent"', 'data-tab="health"'):
+            self.assertIn(tab, html)
+
+    def test_github_render_error_does_not_break_existing_tabs(self):
+        with mock.patch("fetch_news.github_rank.build_github_html",
+                        side_effect=RuntimeError("render failed")):
+            html = fn.build_page_html({}, [], "2026-09-25 07:00", github_data=self.gh_data())
+        self.assertIn('data-tab="ai-news"', html)
+        self.assertIn('data-tab="ai-agent"', html)
+        self.assertIn('data-tab="health"', html)
+        self.assertIn("今天抓不到 GitHub 資料，請稍後再試。", html)
+
+    def test_main_fetch_error_still_renders_existing_sections(self):
+        with mock.patch.object(fn, "fetch_feed", return_value=[]), \
+                mock.patch.object(fn, "fetch_google_news", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn.github_rank, "fetch_github_rank",
+                                  side_effect=RuntimeError("network down")), \
+                mock.patch.object(fn, "render_html") as render, \
+                mock.patch("builtins.open", mock.mock_open()):
+            fn.main()
+        self.assertEqual(len(render.call_args.args), 5)
+        self.assertEqual(render.call_args.args[4], {})
+
+
 if __name__ == "__main__":
     unittest.main()

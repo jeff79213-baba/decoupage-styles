@@ -7,6 +7,8 @@
 | 檔案 | 用途 |
 |------|------|
 | `fetch_news.py` | 主要腳本：抓 RSS → 翻譯英文 → 生成 index.html |
+| `github_rank.py` | GitHub 熱門專案排行：抓取＋篩選＋ETag 快取＋產生兩個排行榜 |
+| `github_rank_cache.json` | GitHub 查詢快取（含 ETag 與上次排名），不納入版控 |
 | `index.html` | 產出的新聞頁面（每天自動覆蓋） |
 | `run_log.txt` | 抓取執行紀錄 |
 | `deploy_log.txt` | Firebase 部署紀錄 |
@@ -27,6 +29,20 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 ```
 
 （需在 `每日AI新聞` 資料夾內執行，或先 `cd` 進來）
+
+## GitHub 熱門欄
+
+第 4 個分頁，資料來自 GitHub Search API（免金鑰，每天 4 次請求）：
+
+| 欄位 | 邏輯 |
+|------|------|
+| ⭐ AI 應用星數 Top 5 | `topic:ai`／`topic:llm`／`topic:agent` 合併去重，排除 awesome／roadmap／tutorial 等清單類，依星數取前 5 |
+| 🚀 近 30 天爆款 Top 5 | 同上但三個 topic 都要有，且建立於 90 天內；不足 5 個時自動放寬到 60／90 天（實際天數顯示於標題） |
+
+- 卡片上的 `↑2` 表示比上次抓取上升 2 名
+- 查詢帶 ETag 條件式請求：資料沒變時 GitHub 回 304，不計入 rate limit、不下載內容，直接沿用 `github_rank_cache.json`
+- 想提高限額可設定環境變數 `GITHUB_TOKEN`
+- 抓取失敗時沿用快取舊資料並在頁面顯示警示，不影響其他分頁
 
 ## 新聞來源（皆為 AI 專屬 RSS）
 
