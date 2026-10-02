@@ -13,6 +13,7 @@ import os
 import json
 import re
 import html
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -34,6 +35,11 @@ HOT_WINDOWS = [30, 60, 90]   # 爆款時間窗，由短到長
 MAX_DAYS = HOT_WINDOWS[-1]
 TOP_N = 5
 DESC_LIMIT = 100
+# 整個翻譯階段的時間預算（秒）。排程是每天 07:00 無人值守執行，
+# 每次 google_translate 最多兩個 client 各 timeout=15 秒，兩榜最多 TOP_N*2=10 筆，
+# Google 故障時最壞會多花約 300 秒；且失敗刻意不寫快取，等於每天重複付這個成本。
+# 超過預算就放棄剩下的翻譯，卡片退回原文，頁面照常產出。
+TRANSLATE_BUDGET = 90
 
 # 清單／教學／資源整理型倉庫的排除關鍵字（不分大小寫，比對 full_name 與 description）
 EXCLUDE_KEYWORDS = [
@@ -256,7 +262,7 @@ def apply_moves(repos, moves):
     return out
 
 
-def translate_repos(repos, translations):
+def translate_repos(repos, translations, budget=TRANSLATE_BUDGET):
     """為每個 repo 補上 desc_zh 中文翻譯，translations 原地更新。
 
     重用規則（依序判斷）：
@@ -269,6 +275,9 @@ def translate_repos(repos, translations):
     會回傳純空白。那是真值，一旦寫進快取就會在 source 不變的每次執行中被重用，
     卡片主文字變成永久空白列且不會自癒，因此寧可留空下次重試。
 
+    budget 為整個函式的時間預算（秒，預設 TRANSLATE_BUDGET）；超時後不再嘗試
+    剩餘的翻譯並印出提示，避免 Google 故障時排程每次都被拖住數分鐘。
+
     translations 非 dict（手改壞的快取）時視為空 dict 並印出警告。
 
     回傳新的 repo dict 列表，不修改傳入的 dict。
@@ -279,6 +288,8 @@ def translate_repos(repos, translations):
         print("  [GitHub] translations 快取結構異常（非 dict），本次譯文不會寫回")
         translations = {}
     out = []
+    deadline = time.monotonic() + budget if budget and budget > 0 else None
+    exhausted = False
     for repo in repos or []:
         item = dict(repo)
         item["desc_zh"] = ""
@@ -290,11 +301,16 @@ def translate_repos(repos, translations):
             if (isinstance(cached, dict) and cached.get("source") == desc
                     and cached_zh and cached_zh.strip()):
                 item["desc_zh"] = cached_zh
-            elif is_english(desc):
-                zh = google_translate(desc)
-                if zh and zh.strip() and zh != desc:
-                    item["desc_zh"] = zh
-                    translations[name] = {"source": desc, "zh": zh}
+            elif not exhausted and is_english(desc):
+                if deadline is not None and time.monotonic() > deadline:
+                    exhausted = True
+                    print(f"  [GitHub] 描述翻譯超過 {budget:.0f} 秒預算，"
+                          f"剩餘專案改顯示原文")
+                else:
+                    zh = google_translate(desc)
+                    if zh and zh.strip() and zh != desc:
+                        item["desc_zh"] = zh
+                        translations[name] = {"source": desc, "zh": zh}
         out.append(item)
     return out
 

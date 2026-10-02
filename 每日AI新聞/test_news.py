@@ -1666,6 +1666,61 @@ class TestTranslateRepos(unittest.TestCase):
                          {"source": "An agent that grows with you",
                           "zh": "一個會跟你成長的代理"})
 
+    def test_budget_exhaustion_stops_calling_translate(self):
+        # Google 故障時最多 2 client × 15 秒 × 10 筆 ≈ 300 秒，
+        # 每天都要重付；預算用完後不得再呼叫翻譯端點。
+        repos = [self.repo() for _ in range(5)]
+        for i, r in enumerate(repos):
+            r["full_name"] = f"owner/repo{i}"
+        buf = io.StringIO()
+        with mock.patch("github_rank.time.monotonic",
+                        side_effect=[0] + [1000] * 6), \
+                mock.patch("github_rank.google_translate",
+                           side_effect=AssertionError("預算用完後不應再翻譯")), \
+                contextlib.redirect_stdout(buf):
+            out = gh.translate_repos(repos, {}, budget=90)
+        self.assertEqual([r["desc_zh"] for r in out], [""] * 5)
+        self.assertIn("預算", buf.getvalue())
+
+    def test_cached_translation_still_reused_after_budget_exhausted(self):
+        # 預算用完只擋新翻譯，不能連零網路請求的快取重用一起擋掉，
+        # 否則 Google 故障當天連原本譯好的專案都會退回英文。
+        uncached = self.repo()
+        uncached["full_name"] = "owner/new"
+        cached_repo = self.repo()
+        cached_repo["full_name"] = "owner/old"
+        good = {"source": "An agent that grows with you", "zh": "譯文"}
+        translations = {"owner/old": good}
+        # 第一筆觸發預算用完，第二筆必須仍然重用快取。
+        with mock.patch("github_rank.time.monotonic", side_effect=[0, 1000]), \
+                mock.patch("github_rank.google_translate",
+                           side_effect=AssertionError("預算用完後不應再翻譯")):
+            out = gh.translate_repos([uncached, cached_repo], translations, budget=90)
+        self.assertEqual(out[0]["desc_zh"], "")
+        self.assertEqual(out[1]["desc_zh"], "譯文")
+        self.assertEqual(translations["owner/old"], good)
+
+    def test_budget_exhaustion_warns_only_once(self):
+        repos = [self.repo() for _ in range(4)]
+        for i, r in enumerate(repos):
+            r["full_name"] = f"owner/repo{i}"
+        buf = io.StringIO()
+        with mock.patch("github_rank.time.monotonic",
+                        side_effect=[0, 0] + [1000] * 8), \
+                mock.patch("github_rank.google_translate", return_value="譯文"), \
+                contextlib.redirect_stdout(buf):
+            gh.translate_repos(repos, {}, budget=90)
+        self.assertEqual(buf.getvalue().count("預算"), 1)
+
+    def test_budget_zero_disables_the_limit(self):
+        repos = [self.repo() for _ in range(3)]
+        for i, r in enumerate(repos):
+            r["full_name"] = f"owner/repo{i}"
+        with mock.patch("github_rank.google_translate", return_value="譯文") as m:
+            out = gh.translate_repos(repos, {}, budget=0)
+        self.assertEqual(m.call_count, 3)
+        self.assertEqual([r["desc_zh"] for r in out], ["譯文"] * 3)
+
     def test_malformed_cache_entry_is_ignored(self):
         translations = {"owner/repo": "bad"}
         with mock.patch("github_rank.google_translate", return_value="譯文"):
