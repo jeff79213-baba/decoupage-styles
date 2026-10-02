@@ -40,6 +40,8 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 | 🚀 近 30 天爆款 Top 5 | 同上但三個 topic 都要有，且建立於 90 天內；不足 5 個時自動放寬到 60／90 天（實際天數顯示於標題） |
 
 - 卡片上的 `↑2` 表示比上次抓取上升 2 名
+- 卡片描述顯示為中文翻譯，下方小字保留英文原文（僅在 description 為英文時才翻譯）
+- 譯文存在 `github_rank_cache.json` 的 `translations` 欄位，repo 沒換人就重用舊譯不重翻；翻譯失敗則退回只顯示英文
 - 查詢帶 ETag 條件式請求：資料沒變時 GitHub 回 304，不計入 rate limit、不下載內容，直接沿用 `github_rank_cache.json`
 - 想提高限額可設定環境變數 `GITHUB_TOKEN`
 - 抓取失敗時沿用快取舊資料並在頁面顯示警示，不影響其他分頁
@@ -83,6 +85,13 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 | `HOURS_WINDOW` | 30 | 只抓最近 30 小時的新聞 |
 | `MAX_PER_FEED` | 6 | 每個來源最多幾則 |
 | `FEEDS` | 4 家 | 增減來源直接改這裡 |
+
+## GitHub 欄翻譯參數（github_rank.py 頂部）
+
+| 參數 | 預設 | 說明 |
+|------|------|------|
+| `TOP_N` | 5 | 每個排行榜顯示幾個專案（也是每日最多翻譯幾筆） |
+| `CACHE_FILE` | `github_rank_cache.json` | 快取檔名（內含 `translations` 譯文欄位） |
 
 ## 常見問題
 
