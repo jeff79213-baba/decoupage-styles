@@ -1619,6 +1619,28 @@ class TestTranslateRepos(unittest.TestCase):
         self.assertEqual(out[0]["desc_zh"], "")
         self.assertEqual(translations, {})
 
+    def test_whitespace_translation_counts_as_failure(self):
+        # google_translate 沒有 strip()，Google 可能回傳純空白。
+        # 這是真值，若當成功寫進快取，下次 source 未變就會一直重用它，
+        # 卡片主文字變成永久空白列且不會自癒，因此必須視為失敗。
+        translations = {}
+        with mock.patch("github_rank.google_translate", return_value="   "):
+            out = gh.translate_repos([self.repo()], translations)
+        self.assertEqual(out[0]["desc_zh"], "")
+        self.assertEqual(translations, {})
+
+    def test_whitespace_cached_translation_is_retranslated(self):
+        # 既有快取若已含空白譯文，不得直接重用，必須重翻並覆蓋掉壞的條目。
+        translations = {"owner/repo": {"source": "An agent that grows with you",
+                                       "zh": "   "}}
+        with mock.patch("github_rank.google_translate", return_value="一個會跟你成長的代理") as m:
+            out = gh.translate_repos([self.repo()], translations)
+        self.assertEqual(m.call_count, 1)
+        self.assertEqual(out[0]["desc_zh"], "一個會跟你成長的代理")
+        self.assertEqual(translations["owner/repo"],
+                         {"source": "An agent that grows with you",
+                          "zh": "一個會跟你成長的代理"})
+
     def test_malformed_cache_entry_is_ignored(self):
         translations = {"owner/repo": "bad"}
         with mock.patch("github_rank.google_translate", return_value="譯文"):
@@ -1878,12 +1900,14 @@ class TestBuildGithubHtml(unittest.TestCase):
         repo = self.repo()
         repo["desc_zh"] = ""
         html = gh.gh_card_html(1, repo)
+        self.assertIn("<div class='summary'>An agent that grows with you</div>", html)
         self.assertNotIn("class='orig'", html)
 
     def test_card_with_none_desc_zh_shows_english_only(self):
         repo = self.repo()
         repo["desc_zh"] = None
         html = gh.gh_card_html(1, repo)
+        self.assertIn("<div class='summary'>An agent that grows with you</div>", html)
         self.assertNotIn("class='orig'", html)
 
     def test_card_escapes_html_in_chinese_translation(self):

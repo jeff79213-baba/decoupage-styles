@@ -257,9 +257,13 @@ def translate_repos(repos, translations):
 
     重用規則（依序判斷）：
     1. description 為空 → desc_zh 留空，不翻譯
-    2. 快取有同 full_name 且 source 等於目前 description → 直接重用 zh（零網路請求）
+    2. 快取有同 full_name 且 source 等於目前 description 且 zh 非空白 → 直接重用（零網路請求）
     3. 非英文 → desc_zh 留空，不翻譯
     4. 其餘 → 呼叫 google_translate，成功則寫入 translations；失敗則不寫入（下次重試）
+
+    譯文為空白視為失敗（等同回傳原文）：google_translate 不做 strip()，Google 偶爾
+    會回傳純空白。那是真值，一旦寫進快取就會在 source 不變的每次執行中被重用，
+    卡片主文字變成永久空白列且不會自癒，因此寧可留空下次重試。
 
     translations 非 dict（手改壞的快取）時視為空 dict 並印出警告。
 
@@ -278,11 +282,13 @@ def translate_repos(repos, translations):
         if desc:
             name = repo.get("full_name") or ""
             cached = translations.get(name)
-            if isinstance(cached, dict) and cached.get("source") == desc:
-                item["desc_zh"] = cached.get("zh") or ""
+            cached_zh = cached.get("zh") if isinstance(cached, dict) else None
+            if (isinstance(cached, dict) and cached.get("source") == desc
+                    and cached_zh and cached_zh.strip()):
+                item["desc_zh"] = cached_zh
             elif is_english(desc):
                 zh = google_translate(desc)
-                if zh and zh != desc:
+                if zh and zh.strip() and zh != desc:
                     item["desc_zh"] = zh
                     translations[name] = {"source": desc, "zh": zh}
         out.append(item)
