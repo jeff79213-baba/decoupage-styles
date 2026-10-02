@@ -1015,6 +1015,31 @@ class TestCacheIsValid(unittest.TestCase):
         cache = {"queries": {"topic_ai": {"repos": [repo]}}}
         self.assertFalse(gh.cache_is_valid(cache))
 
+    def test_repo_with_non_string_description_is_invalid(self):
+        # 非 str 的 description 會餵進 is_english() 拋 TypeError，
+        # 被 fetch_news 的例外處理吃掉後整個 GitHub 分頁消失一整天。
+        repo = gh_repo()
+        repo["description"] = 123
+        cache = {"queries": {"topic_ai": {"repos": [repo]}}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_repo_missing_description_is_invalid(self):
+        repo = gh_repo()
+        del repo["description"]
+        cache = {"queries": {"topic_ai": {"repos": [repo]}}}
+        self.assertFalse(gh.cache_is_valid(cache))
+
+    def test_valid_cache_survives_translate_repos_and_card_render(self):
+        # 端到端防線：一份通過驗證閘的快取必須真的能走完翻譯與卡片輸出，
+        # 驗證閘與下游消費者之間不允許有落差。
+        cache = {"queries": {"topic_ai": {"etag": None, "repos": [gh_repo()]}}}
+        self.assertTrue(gh.cache_is_valid(cache))
+        with mock.patch("github_rank.google_translate", return_value="譯文"):
+            repos = gh.translate_repos(cache["queries"]["topic_ai"]["repos"],
+                                       cache.setdefault("translations", {}))
+        html = gh.build_github_html({"top": repos, "hot": []})
+        self.assertIn("gh-card", html)
+
     def test_ranks_list_is_invalid(self):
         self.assertFalse(gh.cache_is_valid({"queries": {}, "ranks": []}))
 
@@ -2010,6 +2035,57 @@ class TestPageWithGithubTab(unittest.TestCase):
             fn.main()
         self.assertEqual(len(render.call_args.args), 5)
         self.assertEqual(render.call_args.args[4], {})
+
+    def _run_main_with_github(self, gh_data):
+        """跑一次 main()，回傳寫進 run_log.txt 的內容。"""
+        buf = io.StringIO()
+        with mock.patch.object(fn, "fetch_feed", return_value=[]), \
+                mock.patch.object(fn, "fetch_google_news", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn.github_rank, "fetch_github_rank",
+                                  return_value=gh_data), \
+                mock.patch.object(fn, "render_html"), \
+                mock.patch("builtins.open", mock.mock_open()) as m:
+            fn.main()
+        return m().write.call_args_list[-1][0][0]
+
+    def test_github_diagnostics_reach_run_log(self):
+        # 排程用 WshShell.Run(..., 0) 隱藏主控台，stdout 被丟棄，
+        # 沒有寫進 run_log.txt 的 [GitHub] 診斷在正式環境等於沒有。
+        def noisy():
+            print("  [GitHub] 描述翻譯失敗（dict-chrome-ex）: timeout")
+            return {"top": [], "hot": []}
+
+        with mock.patch.object(fn, "fetch_feed", return_value=[]), \
+                mock.patch.object(fn, "fetch_google_news", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn.github_rank, "fetch_github_rank", side_effect=noisy), \
+                mock.patch.object(fn, "render_html"), \
+                mock.patch("builtins.open", mock.mock_open()) as m:
+            fn.main()
+        written = m().write.call_args_list[-1][0][0]
+        self.assertIn("描述翻譯失敗", written)
+
+    def test_run_log_reports_translation_success_count(self):
+        gh = {"top": [{"desc_zh": "譯文"}, {"desc_zh": ""}],
+              "hot": [{"desc_zh": "譯文"}]}
+        written = self._run_main_with_github(gh)
+        self.assertIn("描述中文翻譯 2/3 成功", written)
+
+    def test_github_failure_message_reaches_run_log(self):
+        with mock.patch.object(fn, "fetch_feed", return_value=[]), \
+                mock.patch.object(fn, "fetch_google_news", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn.github_rank, "fetch_github_rank",
+                                  side_effect=RuntimeError("network down")), \
+                mock.patch.object(fn, "render_html"), \
+                mock.patch("builtins.open", mock.mock_open()) as m:
+            fn.main()
+        written = m().write.call_args_list[-1][0][0]
+        self.assertIn("抓取失敗（不影響新聞輸出）", written)
 
 
 if __name__ == "__main__":

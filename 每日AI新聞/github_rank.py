@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 """GitHub 熱門專案排行
 
-負責 GitHub Search API 的查詢組法、資料解析、篩選、排序、ETag 快取與 HTML 產出。
+負責 GitHub Search API 的查詢組法、資料解析、篩選、排序、ETag 快取、描述中文翻譯與 HTML 產出。
 被 fetch_news.py 呼叫，輸出兩個排行榜：AI 應用星數 Top N、近 N 天爆款 Top N。
+
+描述翻譯：以 is_english() 判斷是否為英文描述（以英文為主者，含含英文的混合描述），
+呼叫 google_translate() 翻成 zh-TW，譯文快取在 github_rank_cache.json 的 translations 欄位；
+譯文空白的 repo 重用舊譯不重翻，翻譯失敗則退回只顯示原文描述。
 """
 import sys
 import os
@@ -312,7 +316,7 @@ def cache_is_valid(data):
     """檢查快取整體結構是否符合預期；任一處不符即回 False（呼叫端視為冷啟動）。
 
     只放行由 save_cache 寫出的形狀：queries 為 dict，其每個值為 dict，
-    repos 必須為 dict 元素清單且每筆 full_name 為 str、stars 為 int，
+    repos 必須為 dict 元素清單且每筆 full_name、description 為 str、stars 為 int，
     etag（若存在）為 str 或 None；ranks（若存在）為 dict，其每個值為 str 清單；
     updated_at（若存在）為 str 或 None。
     translations 為選用欄位：dict，key 為 str（full_name），value 為
@@ -344,6 +348,10 @@ def cache_is_valid(data):
                 if not isinstance(repo.get("full_name"), str):
                     return False
                 if type(repo.get("stars")) is not int:
+                    return False
+                # description 必須是 str：translate_repos 會把它餵給 is_english()，
+                # 非 str 會讓整個 GitHub 分頁在 fetch_news 的例外處理裡消失一整天。
+                if not isinstance(repo.get("description"), str):
                     return False
 
         if "ranks" in data:

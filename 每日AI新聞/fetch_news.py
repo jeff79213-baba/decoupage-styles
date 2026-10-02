@@ -6,6 +6,8 @@
 import sys
 import time
 import html
+import io
+import contextlib
 import re
 from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
@@ -532,13 +534,23 @@ def main():
     health = {"latest": ch_latest, "theme_title": ch_theme_title,
               "theme_desc": ch_theme_desc, "theme_items": ch_theme_items}
     print("▸ 抓取 GitHub 熱門專案…")
+    # 排程以 WshShell.Run(..., 0) 隱藏主控台執行，stdout 直接被丟棄，
+    # github_rank 的 [GitHub] 診斷（翻譯失敗、快取結構異常）會全部消失。
+    # 這裡先攔下來存成字串，事後一併寫進 run_log.txt，讓診斷留得下來。
+    gh_log = io.StringIO()
     try:
-        gh_data = github_rank.fetch_github_rank()
+        with contextlib.redirect_stdout(gh_log):
+            gh_data = github_rank.fetch_github_rank()
         if not isinstance(gh_data, dict):
             raise ValueError("GitHub 回傳格式不正確")
     except Exception as e:
-        print(f"  [GitHub] 抓取失敗（不影響新聞輸出）: {e}")
+        msg = f"  [GitHub] 抓取失敗（不影響新聞輸出）: {e}"
+        print(msg)
+        gh_log.write(msg + "\n")
         gh_data = {}
+    gh_diag = [ln for ln in gh_log.getvalue().splitlines() if ln.strip()]
+    for ln in gh_diag:
+        print(ln)
     generated_at = datetime.now(TAIWAN_TZ).strftime("%Y-%m-%d %H:%M")
     render_html(results, agent_items, generated_at, health, gh_data)
 
@@ -548,8 +560,13 @@ def main():
     gh_top = len(gh_data.get("top") or [])
     gh_hot = len(gh_data.get("hot") or [])
     gh_note = "（沿用舊資料）" if gh_data.get("stale") else ""
+    gh_ranked = list(gh_data.get("top") or []) + list(gh_data.get("hot") or [])
+    gh_zh = sum(1 for r in gh_ranked if (r or {}).get("desc_zh"))
     line = (f"[{generated_at}] 完成：{ok}/{len(sources)} 來源成功，共 {total} 則；"
-            f"GitHub 欄：星數榜 {gh_top} 則、爆款榜 {gh_hot} 則{gh_note}\n")
+            f"GitHub 欄：星數榜 {gh_top} 則、爆款榜 {gh_hot} 則{gh_note}；"
+            f"描述中文翻譯 {gh_zh}/{len(gh_ranked)} 成功\n")
+    for ln in gh_diag:
+        line += f"[{generated_at}] {ln.strip()}\n"
     with open("run_log.txt", "a", encoding="utf-8") as f:
         f.write(line)
 
