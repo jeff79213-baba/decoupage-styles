@@ -94,6 +94,7 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 | `TOP_N` | 5 | 每個排行榜顯示幾個專案。共兩個排行榜（星數＋爆款），所以每日實際最多翻譯 5×2＝10 筆 |
 | `DESC_LIMIT` | 100 | `description` 的長度上限，翻譯前就已先截斷成 100 字 |
 | `CACHE_FILE` | `github_rank_cache.json` | 快取檔名（內含 `translations` 譯文欄位） |
+| `TRANSLATE_BUDGET` | 90 秒 | 整個翻譯階段的時間預算。超時後剩下的專案不再翻譯、改顯示原文，避免 Google 故障時拖住每日排程（已翻譯成功的仍照常重用快取） |
 
 翻譯請求本身的逾時寫在 `google_translate()` 函式內：每次 HTTP 呼叫 `timeout=15` 秒（`dict-chrome-ex` 失敗會再用 `gtx` 試一次）。
 
