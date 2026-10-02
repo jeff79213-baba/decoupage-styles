@@ -8,7 +8,7 @@
 
 GitHub 排行分頁（`📈 GitHub 排行`）目前只顯示 GitHub API 回傳的英文 `description`，使用者在不懂英文的情況下無法快速判斷專案在做什麼。
 
-本設計讓每一張 GitHub 卡片都顯示**中文翻譯描述**為主、**英文原文**為輔。
+本設計讓每一張 GitHub 卡片都顯示**中文翻譯描述**為主、**原文描述**（不保證是英文）為輔。
 
 ## 非目標
 
@@ -28,7 +28,7 @@ GitHub 排行分頁（`📈 GitHub 排行`）目前只顯示 GitHub API 回傳�
     <a href='...' target='_blank' rel='noopener'>owner/repo</a>
     <span class='gh-move'>↑2</span>
     <div class='summary'>中文翻譯描述</div>      <!-- 主文字 -->
-    <div class='orig'>English original description</div>  <!-- 小字灰體 -->
+    <div class='orig'>原始描述（不一定是英文）</div>  <!-- 小字灰體 -->
     <div class='meta'>...</div>
   </div>
 </div>
@@ -40,7 +40,9 @@ GitHub 排行分頁（`📈 GitHub 排行`）目前只顯示 GitHub API 回傳�
 ## 翻譯範圍與判斷
 
 - 只翻譯 `description`。
-- 用 `is_english()` 判斷是否為英文（latin / (latin + cjk) > 0.5），非英文直接跳過，不呼叫翻譯 API。
+- 用 `is_english(text, threshold=0.5)` 判斷，條件是 `latin / (latin + cjk) > 0.5`；只有為**假**才跳過、不呼叫翻譯 API。
+  - ⚠️ **實測修正**：0.5 是「拉丁字母比例門檻」，不是真正的語言偵測。一段以中文為主、但含足夠英文字元的描述（例如中文描述裡帶品牌名 `MemoryBridge`）仍會被判定為英文而**照樣翻譯**。實測 10 張卡片中有 2 張的原文本來就是簡體中文（`jiabaobei/memory-bridge`、`See-Sol-Lab/DeepSeekGUI`），仍被送翻。
+  - 因此下方 `.orig` 小字固定是**原文**（不保證是英文），不能假設它一定是英文。
 - `description` 為空字串 → 不翻譯、不產生任何描述行。
 - 全站共 10 張卡片（top 5 + hot 5），單次執行最多 10 次翻譯請求。
 
@@ -51,7 +53,8 @@ GitHub 排行分頁（`📈 GitHub 排行`）目前只顯示 GitHub API 回傳�
 解法：把 `is_english()` 與 `google_translate()` 兩個純函式**複製**到 `github_rank.py`。
 
 - 兩個函式皆為無狀態純函式，各約 15 行，複製成本低
-- 沿用 `fetch_news.py` 中 `UA` headers 與 `dict-chrome-ex` → `gtx` 的兩段式 fallback
+- `dict-chrome-ex` → `gtx` 的兩段式 fallback 沿用 `fetch_news.py`
+- ⚠️ **實作修正（原設計此處有誤）**：headers **不**沿用 `fetch_news.py` 的 `UA`。該模組的 `UA` 是為 GitHub API 設計的（`User-Agent: daily-ai-news` + `Accept: application/vnd.github+json`），Google 翻譯端點不接受這種 API 導向的 UA。`github_rank.py` 因此另設專用的 `TRANSLATE_UA`（`Mozilla/5.0 (Windows NT 10.0; Win64; x64) … Chrome/126.0 Safari/537.36`），只帶在翻譯請求上；GitHub Search 請求仍用原本的 `UA`，兩者刻意分開。
 - 測試以 `mock.patch("github_rank.google_translate")` 注入，不影響 `fetch_news` 既有測試
 
 ## 快取設計
@@ -207,32 +210,29 @@ save_cache(cache_path, {
 | 情況 | 行為 |
 |------|------|
 | `description` 為空 | 只顯示名稱與 meta，不顯示描述行 |
-| 原文已是中文 | 不呼叫翻譯，只顯示原文（`.summary`） |
-| Google 翻譯失敗 | `desc_zh` 空，卡片退回只顯示英文 `.summary` |
+| 原文以中文為主但含英文（如中文描述帶品牌名 `MemoryBridge`） | `is_english()` 仍為真（拉丁字母比例 > 0.5），**照樣翻譯**；`.summary` 放譯文、`.orig` 放中文原文 |
+| 原文為純中文（latin 比例 ≤ 0.5） | `is_english()` 為假，不呼叫翻譯，只顯示原文（`.summary`），無 `.orig` 行 |
+| Google 翻譯失敗 | `desc_zh` 空，卡片退回只顯示原文描述（不一定是英文） |
 | 翻譯結果與原文完全相同 | 視為失敗，`desc_zh` 空 |
-| 快取 `translations` 型別錯誤 | 該欄位捨棄重取，不影響其他欄位 |
-| 快取 `translations` 內單筆畸形 | 整份快取作廢重抓（`cache_is_valid` 回 False） |
+| 快取 `translations` 型別錯誤，或欄位內任一筆畸形 | **整份快取作廢重抓**（`cache_is_valid` 回 False，四個 ETag 與兩份 ranks 全部丟棄），不是只捨棄 `translations` 這一個欄位 |
 | repo 離榜 | 下次執行時 `translations` 整份覆寫，條目消失 |
 | repo 更新 description | `source` 不符 → 重新翻譯 |
 | Google API 延遲 | 既有 `timeout=15`，逾時視為失敗 |
-| 全部翻譯失敗 | 頁面照常顯示英文描述，功能降級不中斷 |
+| 全部翻譯失敗 | 頁面照常顯示原文描述，功能降級不中斷 |
 
 ## 測試補齊（`test_news.py`）
 
 沿用現有 `unittest` 風格，`github_rank` 相關測試以 `gh.` 前綴操作。
 
-| 測試類別 | 覆蓋重點 |
+| 測試類別（`test_news.py` 實作） | 覆蓋重點 |
 |----------|----------|
-| `TestGithubIsEnglish` | 英文為真、中文為假、混雜比例、空字串、`threshold` 參數 |
-| `TestGoogleTranslateGithub` | mock `requests.get` 回傳譯文、兩個 client 都失敗回傳原文 |
-| `TestTranslateReposCacheHit` | 快取 `source` 相同 → 零網路請求重用譯文 |
-| `TestTranslateReposCacheStale` | 快取 `source` 不同 → 重新翻譯並覆寫 |
-| `TestTranslateReposNotEnglish` | 中文 description → 不呼叫 `google_translate`，`desc_zh` 空 |
-| `TestTranslateReposTranslateFails` | 翻譯失敗 → `desc_zh` 空且不寫入 `translations` |
-| `TestTranslateReposNoMutation` | 傳入的 `repos` 原始 dict 未被就地修改 |
-| `TestCacheValidTranslations` | 合法 `translations` 回 True；`translations` 非 dict、value 非 dict、`source`/`zh` 非 str 回 False；舊快取無此 key 回 True |
-| `TestGhCardHtmlTranslation` | 同時輸出 `.summary`（中文）與 `.orig`（英文）；無 `desc_zh` 時只輸出英文；`<script>` 注入在兩個欄位都被跳脫 |
-| `TestBuildGithubHtmlTranslation` | 端到端：`fetch_github_rank` 回傳含 `desc_zh` 的資料時，`build_github_html` 產出含中文與 `.orig` 的 HTML |
+| `TestGithubIsEnglish` | 英文為真、中文為假、混雜比例、空字串／`None`／無字母、`threshold` 參數 |
+| `TestGithubGoogleTranslate` | mock `requests.get` 回傳譯文、兩個 client 逐段 fallback、全部失敗回傳原文、使用瀏覽器 UA 而非 GitHub API UA、預設目標語言 `zh-TW` |
+| `TestTranslateRepos` | 快取命中零網路請求且不覆寫、`source` 變動重翻、非英文不呼叫翻譯、翻譯失敗／譯文等於原文／譯文只有空白皆視為失敗且不寫快取、`translations` 畸形時忽略該筆、不就地修改傳入的 `repos`、無 `full_name` 不寫入 `None` key、重複 repo 只翻一次 |
+| `TestCacheIsValid` | 合法 `translations` 回 True；`translations` 非 dict／value 非 dict／`source` 或 `zh` 非 str／key 非 str 一律回 False；舊快取無此 key、空 dict 回 True |
+| `TestBuildGithubHtml` | 卡片同時輸出 `.summary`（中文）與 `.orig`（原文）、`.summary` 在 `.orig` 之前、無／空／`None` 的 `desc_zh` 只輸出原文、中文譯文的 HTML 跳脫、譯文不截斷、端到端含 `desc_zh` 的資料 |
+
+> ⚠️ 原設計列出 10 個測試類別，實作後收斂為上列 5 類：`TestGoogleTranslateGithub` 更名為 `TestGithubGoogleTranslate`，其餘 8 類的案例併入 `TestTranslateRepos`、`TestCacheIsValid`、`TestBuildGithubHtml`。涵蓋範圍等於或優於原計畫——原表列出的每一個案例都仍然存在，只是歸類方式不同（另有原設計未預期的補強：畸形 `translations` 條目的忽略、`None` 快取 key 防護、空白譯文不汙染快取、專用 UA 斷言）。`test_news.py` 全數 279 項測試通過。
 
 執行：
 
@@ -244,15 +244,22 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe -m uni
 
 | 項目 | 數量 |
 |------|------|
-| 每次執行新增翻譯請求 | 0～10（僅新進榜 repo，且 description 為英文） |
+| 每次執行新增翻譯請求 | 0～10（僅新進榜 repo，且 `is_english()` 為真） |
 | 既有翻譯請求（新聞分頁） | 不變 |
 | GitHub Search API | 不變（4 次） |
+
+翻譯流量全部打在 Google 翻譯端點上，對 GitHub 的匿名 rate limit **零影響**。
 
 ## 已知取捨
 
 1. **函式複製而非共用模組**：`is_english` / `google_translate` 在兩個檔案各一份。未來若要消除重複，可抽成 `translate_util.py`，但不屬本設計範圍。
 2. **Google 免金鑰翻譯**：沿用既有做法，非官方 API 無 SLA。已用快取降低請求頻率，且失敗不影響出頁。
-3. **譯文品質**：Google 機器翻譯對專有名詞可能失準。使用者仍可點進原文連結確認。
+3. **譯文品質（實測確認的已知限制，不修正）**：免費 Google 端點除了語氣生硬，還有兩類實際發生過的問題：
+   - **繁簡混雜**：同一則譯文可能一部分繁體、一部分簡體（例如 `n8n` 那張卡片出現「将视觉构建与定制相结合」）。
+   - **AI 領域用語誤譯**：`agent` → 「代理商」、`agent harness` → 「代理利用」（語意被摧毀），也有專案被譯成「龍蝦方式」之類的無意義結果。
+
+   這是免費端點的固有限制，修不掉的：重試會得到同樣結果；加一道簡→繁轉換需要新相依套件，而且會把品牌名（`OpenAI`、`LangChain`…）也一併轉錯。設計上的緩解是 **`.orig` 小字永遠保留原文**，使用者可直接對照；README 的常見問題也據實列出這兩項。
+4. **全有全無的快取驗證**：`translations` 只要有一點結構異常，`cache_is_valid()` 就整份快取作廢（本文件「`cache_is_valid()` 更新」一節原本就這樣寫），四個 ETag 與兩份 ranks 都得重抓。取捨理由是部分救回快取的複雜度遠高於收益——快取只有幾十 KB，重抓成本低。
 
 ## 後續可延伸（不在本設計範圍）
 

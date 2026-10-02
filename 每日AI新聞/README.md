@@ -7,7 +7,7 @@
 | 檔案 | 用途 |
 |------|------|
 | `fetch_news.py` | 主要腳本：抓 RSS → 翻譯英文 → 生成 index.html |
-| `github_rank.py` | GitHub 熱門專案排行：抓取＋篩選＋ETag 快取＋產生兩個排行榜 |
+| `github_rank.py` | GitHub 熱門專案排行：抓取＋篩選＋ETag 快取＋description 中文翻譯＋產生兩個排行榜 |
 | `github_rank_cache.json` | GitHub 查詢快取（含 ETag 與上次排名），不納入版控 |
 | `index.html` | 產出的新聞頁面（每天自動覆蓋） |
 | `run_log.txt` | 抓取執行紀錄 |
@@ -32,7 +32,7 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 
 ## GitHub 熱門欄
 
-第 4 個分頁，資料來自 GitHub Search API（免金鑰，每天 4 次請求）：
+第 4 個分頁，資料來自 GitHub Search API（免金鑰，每天 4 次請求）。描述翻譯只增加 Google 翻譯端點的流量，完全不佔 GitHub 的 rate limit：
 
 | 欄位 | 邏輯 |
 |------|------|
@@ -40,8 +40,9 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 | 🚀 近 30 天爆款 Top 5 | 同上但三個 topic 都要有，且建立於 90 天內；不足 5 個時自動放寬到 60／90 天（實際天數顯示於標題） |
 
 - 卡片上的 `↑2` 表示比上次抓取上升 2 名
-- 卡片描述顯示為中文翻譯，下方小字保留英文原文（僅在 description 為英文時才翻譯）
-- 譯文存在 `github_rank_cache.json` 的 `translations` 欄位，repo 沒換人就重用舊譯不重翻；翻譯失敗則退回只顯示英文
+- 卡片描述的主文字為中文翻譯（只翻譯「以英文為主」的描述，含中英混合的情況），下方小字固定保留**原文**供對照
+- 譯文存在 `github_rank_cache.json` 的 `translations` 欄位，repo 沒換人就重用舊譯不重翻；翻譯失敗則退回只顯示原文描述
+- 快取驗證是全有全無：`translations` 欄位只要有一點結構異常，整份快取（含四個 ETag）就會被作廢重抓，不會只丟棄那一欄
 - 查詢帶 ETag 條件式請求：資料沒變時 GitHub 回 304，不計入 rate limit、不下載內容，直接沿用 `github_rank_cache.json`
 - 想提高限額可設定環境變數 `GITHUB_TOKEN`
 - 抓取失敗時沿用快取舊資料並在頁面顯示警示，不影響其他分頁
@@ -86,15 +87,22 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 | `MAX_PER_FEED` | 6 | 每個來源最多幾則 |
 | `FEEDS` | 4 家 | 增減來源直接改這裡 |
 
-## GitHub 欄翻譯參數（github_rank.py 頂部）
+## GitHub 欄相關參數（github_rank.py 頂部）
 
 | 參數 | 預設 | 說明 |
 |------|------|------|
-| `TOP_N` | 5 | 每個排行榜顯示幾個專案（也是每日最多翻譯幾筆） |
+| `TOP_N` | 5 | 每個排行榜顯示幾個專案。共兩個排行榜（星數＋爆款），所以每日實際最多翻譯 5×2＝10 筆 |
+| `DESC_LIMIT` | 100 | `description` 的長度上限，翻譯前就已先截斷成 100 字 |
 | `CACHE_FILE` | `github_rank_cache.json` | 快取檔名（內含 `translations` 譯文欄位） |
+
+翻譯請求本身的逾時寫在 `google_translate()` 函式內：每次 HTTP 呼叫 `timeout=15` 秒（`dict-chrome-ex` 失敗會再用 `gtx` 試一次）。
 
 ## 常見問題
 
-- **翻譯品質有機器感**：目前用免費 Google 翻譯端點，零成本。想要品質更好可改用 OpenAI API（需金鑰，每次成本極低）。
+- **翻譯品質有機器感**：目前用免費 Google 翻譯端點，零成本。想要品質更好可改用 OpenAI API（需金鑰，每次成本極低）。免費端點另有兩個已知問題：
+  - **偶爾混入簡體字**：同一則譯文可能一部分繁體、一部分簡體（例如 n8n 那張卡片出現「将视觉构建与定制相结合」）。
+  - **AI 專有名詞誤譯**：`agent` 會被翻成「代理商」、`agent harness` 變成「代理利用」，語意整個毀掉；也有專案被翻成「龍蝦方式」之類的無意義結果。
+
+  這是免費端點的固有限制，目前不修正（重試會得到同樣結果；加簡轉繁轉換器要多一個相依套件，而且會把品牌名也一起轉錯）。卡片下方永遠保留原文小字，語意不對時可以直接對照。
 - **某個來源抓不到**：看 `run_log.txt`，或手動執行看錯誤訊息。
 - **想加來源**：在 `FEEDS` 加一筆 `{"name": "...", "lang": "zh/en", "url": "...rss網址"}` 即可。
