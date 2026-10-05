@@ -2,7 +2,7 @@
   "hosting": {
     "site": "photo-edit-sk",
     "public": ".",
-    "ignore": ["firebase.json", "**/.*", "**/node_modules/**", ".firebaserc"],
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**", "**/*.sh", ".firebaserc"],
     "headers": [
       { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] },
       { "source": "/manifest.json", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
