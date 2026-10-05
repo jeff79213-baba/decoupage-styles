@@ -37,6 +37,9 @@ canvas{touch-action:none}
 .handle.edge.v{width:14px;height:22px}
 #layerBox{position:absolute;border:2px solid #fff;display:none;pointer-events:none;box-shadow:0 0 0 1px #0ea5e9, 0 0 18px rgba(14,165,233,.85), inset 0 0 0 1px rgba(255,255,255,.9);background:rgba(255,255,255,.10);mix-blend-mode:normal}
 #layerBox::after{content:"";position:absolute;inset:-2px;border:1px dashed rgba(255,255,255,.9);pointer-events:none}
+#textBox{position:absolute;border:1.5px dashed #facc15;display:none;pointer-events:none}
+#textBox .handle{background:#facc15;border-color:#fff}
+#textBox .h-rot{position:absolute;left:50%;top:-30px;width:20px;height:20px;margin-left:-10px;border-radius:50%;background:#facc15;border:2px solid #fff;pointer-events:auto;touch-action:none;display:flex;align-items:center;justify-content:center;font-size:12px;color:#1a1a1a;font-weight:700;line-height:1}
 #zoomBar{display:none}
 .empty-hint{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#888;text-align:center;padding:20px}
 .empty-hint .big{font-size:44px}
@@ -110,7 +113,8 @@ canvas{touch-action:none}
     <canvas id="mainCanvas" width="800" height="600"></canvas>
     <canvas id="overlayCanvas"></canvas>
     <div id="cropBox"><div class="handle" data-dir="nw" style="left:-9px;top:-9px"></div><div class="handle" data-dir="ne" style="right:-9px;top:-9px"></div><div class="handle" data-dir="sw" style="left:-9px;bottom:-9px"></div><div class="handle" data-dir="se" style="right:-9px;bottom:-9px"></div><div class="handle edge" data-dir="n" style="left:50%;top:-7px;transform:translateX(-50%)"></div><div class="handle edge" data-dir="s" style="left:50%;bottom:-7px;transform:translateX(-50%)"></div><div class="handle edge v" data-dir="w" style="left:-7px;top:50%;transform:translateY(-50%)"></div><div class="handle edge v" data-dir="e" style="right:-7px;top:50%;transform:translateY(-50%)"></div></div>
-    <div id="layerBox"></div>
+    <div id="layerBox"><div class="handle" data-ldir="nw" style="left:-9px;top:-9px"></div><div class="handle" data-ldir="ne" style="right:-9px;top:-9px"></div><div class="handle" data-ldir="sw" style="left:-9px;bottom:-9px"></div><div class="handle" data-ldir="se" style="right:-9px;bottom:-9px"></div></div>
+    <div id="textBox"><div class="handle" data-tdir="nw" style="left:-9px;top:-9px"></div><div class="handle" data-tdir="ne" style="right:-9px;top:-9px"></div><div class="handle" data-tdir="sw" style="left:-9px;bottom:-9px"></div><div class="handle" data-tdir="se" style="right:-9px;bottom:-9px"></div><div class="h-rot" data-tdir="rot">↻</div></div>
     <div id="zoomBar"><button id="btnZoomIn" aria-label="放大">＋</button><div id="zoomLabel">100%</div><button id="btnZoomOut" aria-label="縮小">－</button><button id="btnZoomFit" aria-label="適中" style="font-size:11px">適合</button></div>
     <div class="empty-hint" id="emptyHint">
       <div class="big"><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="M21 15l-5-5L5 21"/></svg></div>
@@ -207,6 +211,8 @@ let textLayers=[]; // 已合併的文字，跨照片置頂
 let cropState = {active:false, x:40,y:40,w:0,h:0, drag:null, ratio:0};
 let layers=[], selectedLayer=-1, layerDrag=null, lastPinchDist=0;
 let scaleToFit = 1;
+let textDrag=null, textDragPending=null, replaceIndex=-1, paintTarget=null;
+let selectedText=-1, textResize=null;
 
 // Toast
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),1800)}
@@ -227,7 +233,10 @@ function pushHistory(){
     // 若有圖層，先合成當前視圖
     if(layers.length) renderLayers();
     const url = main.toDataURL('image/png');
-    const snap = layers.length ? JSON.stringify(layers.map(l=>({x:l.x,y:l.y,w:l.w,h:l.h,rot:l.rot,src:l.img.src}))) : null;
+    const snap = JSON.stringify({
+      layers: layers.map(l=>({x:l.x,y:l.y,w:l.w,h:l.h,rot:l.rot,baseW:l.baseW,baseH:l.baseH,src:l.img && l.img.src})),
+      text: textLayers.map(t=>({...t}))
+    });
     history = history.slice(0, histIdx+1);
     history.push({url, snap, w:main.width, h:main.height});
     histIdx = history.length-1;
@@ -252,12 +261,26 @@ function restoreHistory(idx){
     fitCanvas();
     ctx.clearRect(0,0,main.width,main.height);
     ctx.drawImage(img,0,0);
-    // 嘗試還原圖層位置
-    if(snap && layers.length){
+    // 還原圖層與文字狀態
+    if(snap){
       try{
-        const arr=JSON.parse(snap);
-        arr.forEach((s,i)=>{ if(layers[i]){ layers[i].x=s.x; layers[i].y=s.y; layers[i].w=s.w; layers[i].h=s.h; layers[i].rot=s.rot; }});
-        renderLayers(); updateLayerBox();
+        const data=JSON.parse(snap);
+        const arr=Array.isArray(data)? data : (data.layers||[]);
+        const txt=Array.isArray(data)? null : (data.text||null);
+        if(arr.length){
+          if(txt) textLayers=txt.map(t=>({...t}));
+          if(layers.length){
+            arr.forEach((s,i)=>{ const li=layers[i]; if(!li) return; li.x=s.x; li.y=s.y; li.w=s.w; li.h=s.h; li.rot=s.rot; if(s.baseW){li.baseW=s.baseW; li.baseH=s.baseH;} if(s.src && li.img && li.img.src!==s.src){ const im=new Image(); im.onload=()=>{ renderLayers(); updateLayerBox(); }; im.src=s.src; li.img=im; } });
+            renderLayers(); updateLayerBox();
+          } else {
+            // 目前是扁平化狀態：用還原後的畫面重建單一圖層，維持可拖曳
+            ensureSingleLayer();
+          }
+          updatePersistScale();
+        } else {
+          // 已扁平化：文字已烘焙進底圖，避免重複繪製
+          textLayers=[];
+        }
       }catch{}
     }
     updateUndo(); updateSizeLabel(); renderTextOverlay(); if(layers.length) updateLayerBox();
@@ -270,7 +293,7 @@ $('#btnReset').onclick=()=>{
   if(!hasImage || !originalImgs.length) return;
   if(confirm('確定重置回最初載入的狀態？')){
     // 用最初載入的原始照片完整重建，確保多圖仍為獨立圖層
-    textLayers=[]; octx.clearRect(0,0,ocan.width,ocan.height);
+    textLayers=[]; selectedText=-1; hideTextBox(); octx.clearRect(0,0,ocan.width,ocan.height);
     currentTool=null; renderSubBar(); updateToolActive(); hideCrop();
     selectedLayer=-1; hideLayerBox();
     history=[]; histIdx=-1; updateUndo();
@@ -299,6 +322,7 @@ function fitCanvas(){
     ocan.style.width = '100%'; ocan.style.height='100%';
     if(cropState.active) updateCropBox();
     if(selectedLayer>=0) updateLayerBox();
+    if(selectedText>=0) updateTextBox();
   });
 }
 window.addEventListener('resize', fitCanvas);
@@ -307,6 +331,7 @@ function ensureSingleLayer(){
   if(layers.length===0 && hasImage){
     const img=new Image(); img.src=main.toDataURL();
     layers=[{img, x:0, y:0, w:main.width, h:main.height, rot:0, baseW:main.width, baseH:main.height}];
+    textLayers=[]; // 文字已烘焙進這張快照，避免重複繪製
     selectedLayer=0;
   }
 }
@@ -374,7 +399,7 @@ stage.addEventListener('touchmove', e=>{
     lastDist=d;
   }
 },{passive:false});
-stage.addEventListener('touchend', e=>{ if(e.touches.length<2){ lastDist=0; if(layers.length) pushHistory(); }});
+stage.addEventListener('touchend', e=>{ if(e.touches.length<2 && lastDist>0){ lastDist=0; if(layers.length) pushHistory(); }});
 stage.addEventListener('wheel', e=>{
   if(!hasImage) return;
   // 滾輪直接縮放選中單張
@@ -426,15 +451,32 @@ async function handleFiles(files){
     loadSingleImage(imgs[0]);
   }
 }
+async function replaceLayerImage(files){
+  const idx=replaceIndex; replaceIndex=-1;
+  if(!files||!files.length) return;
+  if(idx<0||!layers[idx]){ handleFiles(files); return; }
+  let img=null;
+  for(const f of files){ if(f.type.startsWith('image/')){ try{ img=await fileToImage(f);}catch{} break; } }
+  if(!img){ toast('未讀到圖片'); return; }
+  const l=layers[idx];
+  const boxX=l.cell? l.cell.x : l.x, boxY=l.cell? l.cell.y : l.y;
+  const boxW=l.cell? l.cell.w : l.w, boxH=l.cell? l.cell.h : l.h;
+  const r=img.width/img.height;
+  let w=boxW, h=w/r; if(h>boxH){ h=boxH; w=h*r; }
+  l.img=img; l.w=w; l.h=h; l.baseW=w; l.baseH=h;
+  l.x=boxX+(boxW-w)/2; l.y=boxY+(boxH-h)/2;
+  renderLayers(); updateLayerBox(); updatePersistScale(); fitCanvas(); pushHistory();
+  toast('已換照片');
+}
 function resetTextState(){
   textLayers=[];
+  selectedText=-1; hideTextBox();
   textState.text=''; textState.x=0; textState.y=0; textState.placed=false;
   octx.clearRect(0,0,ocan.width,ocan.height);
 }
 function loadSingleImage(img){
   hasImage=true;
   emptyHint.style.display='none';
-  layers=[]; selectedLayer=-1; hideLayerBox();
   resetTextState();
   let w=img.width, h=img.height;
   const max=2600;
@@ -444,11 +486,13 @@ function loadSingleImage(img){
   }
   main.width=w; main.height=h;
   ocan.width=w; ocan.height=h;
-  ctx.clearRect(0,0,w,h);
-  ctx.drawImage(img,0,0,w,h);
+  // 單張也走圖層系統：載入後即可直接拖曳、雙指縮放、旋轉
+  layers=[{img, x:0, y:0, w, h, rot:0, baseW:w, baseH:h}];
+  selectedLayer=0;
+  renderLayers(); updateLayerBox();
   fitCanvas(); updateSizeLabel(); pushHistory();
   updatePersistScale();
-  toast('已載入');
+  toast('已載入，可直接拖曳／雙指縮放');
 }
 // ===== 多圖獨立圖層系統 =====
 function initLayersFromImages(imgs, mode, tplId){
@@ -529,11 +573,13 @@ function renderLayers(){
   // 跨照片置頂文字（多圖或單張皆置頂）
   textLayers.forEach(t=>{
     ctx.save();
+    ctx.translate(t.x, t.y);
+    ctx.rotate((t.rot||0)*Math.PI/180);
     ctx.textAlign='center'; ctx.textBaseline='middle';
     ctx.font=`700 ${t.size}px "${t.font}", sans-serif`;
     ctx.lineJoin='round';
-    if(t.strokeW>0){ ctx.strokeStyle=t.stroke; ctx.lineWidth=t.strokeW*2; ctx.strokeText(t.text, t.x, t.y); }
-    ctx.fillStyle=t.color; ctx.fillText(t.text, t.x, t.y);
+    if(t.strokeW>0){ ctx.strokeStyle=t.stroke; ctx.lineWidth=t.strokeW*2; ctx.strokeText(t.text, 0, 0); }
+    ctx.fillStyle=t.color; ctx.fillText(t.text, 0, 0);
     ctx.restore();
   });
 }
@@ -568,6 +614,29 @@ function updateLayerBox(){
   box.style.transform=`rotate(${l.rot}deg)`; box.style.transformOrigin='center center';
 }
 function hideLayerBox(){ $('#layerBox').style.display='none'; }
+const _measureCtx=document.createElement('canvas').getContext('2d');
+function measureText(t){
+  _measureCtx.font=`700 ${t.size}px "${t.font}", sans-serif`;
+  return {w:_measureCtx.measureText(t.text).width, h:t.size*1.1};
+}
+function updateTextBox(){
+  const box=$('#textBox');
+  if(!box) return;
+  if(selectedText<0 || !textLayers[selectedText] || currentTool==='crop'){ box.style.display='none'; return; }
+  const t=textLayers[selectedText];
+  const m=measureText(t);
+  const rect=main.getBoundingClientRect();
+  const sx=rect.width/main.width, sy=rect.height/main.height;
+  const w=(m.w+16)*sx, h=(m.h+12)*sy;
+  box.style.display='block';
+  box.style.left=(t.x*sx - w/2)+'px';
+  box.style.top=(t.y*sy - h/2)+'px';
+  box.style.width=w+'px';
+  box.style.height=h+'px';
+  box.style.transform=`rotate(${t.rot||0}deg)`;
+  box.style.transformOrigin='center center';
+}
+function hideTextBox(){ const b=$('#textBox'); if(b) b.style.display='none'; }
 function updatePersistScale(){
   const bar=$('#persistScale'), slider=$('#persistScaleSlider'), val=$('#persistScaleVal');
   if(!bar) return;
@@ -644,7 +713,11 @@ $('#psZoomFit').onclick=()=>{
   renderLayers(); updateLayerBox(); updatePersistScale(); pushHistory();
 };
 $('#btnPickEmpty').onclick=()=> fileInput.click();
-fileInput.onchange = e=> handleFiles(e.target.files);
+fileInput.onchange = e=>{
+  const files=[...(e.target.files||[])];
+  fileInput.value='';
+  if(replaceIndex>=0) replaceLayerImage(files); else handleFiles(files);
+};
 stage.addEventListener('dragover',e=>{e.preventDefault()});
 stage.addEventListener('drop',e=>{e.preventDefault(); handleFiles(e.dataTransfer.files)});
 
@@ -652,7 +725,7 @@ stage.addEventListener('drop',e=>{e.preventDefault(); handleFiles(e.dataTransfer
 const toolBtns=[...document.querySelectorAll('.tool-btn')];
 function setTool(t){
   // load is not a persistent tool
-  if(t==='load'){ fileInput.click(); return; }
+  if(t==='load'){ replaceIndex=-1; fileInput.click(); return; }
   if(t==='export'){ openExport(); return; }
   if(!hasImage && t!=='load' && t!=='layout'){ toast('請先載入照片'); return; }
   if(currentTool===t){ currentTool=null; renderSubBar(); updateToolActive(); hideCrop(); return; }
@@ -671,7 +744,11 @@ function renderSubBar(){
   if(!currentTool){ subBar.classList.remove('show'); subBar.innerHTML=''; return; }
   subBar.classList.add('show');
   if(currentTool==='crop'){
-    subBar.innerHTML = `<span style="font-size:13px;color:#aaa">拖曳框選後放開即自動裁切，不滿意按「上一步」復原</span>`;
+    subBar.innerHTML = `<span style="font-size:12px;color:#aaa">拖曳框線／四角手把調整範圍</span>
+      <button class="btn-sm" id="cropReset">重設框</button>
+      <button class="btn-primary" id="cropApply">裁切</button>`;
+    $('#cropReset').onclick=()=> initCrop();
+    $('#cropApply').onclick=()=> doCrop();
   } else if(currentTool==='rotate'){
     subBar.innerHTML = `<button class="btn-sm" id="rotL">↺ 90° 左轉</button><button class="btn-sm" id="rotR">↻ 90° 右轉</button><button class="btn-sm" id="flipH">⇔ 水平翻轉</button><button class="btn-sm" id="flipV">⇕ 垂直翻轉</button>`;
     $('#rotL').onclick=()=> rotate(-90);
@@ -720,6 +797,7 @@ function renderSubBar(){
         <button class="btn-sm" id="btnLayerNext">下一張 ▶</button>
         <button class="btn-sm" id="btnLayerFront">置頂</button>
         <button class="btn-sm" id="btnLayerBack">置底</button>
+        <button class="btn-sm" id="btnReplace">換照片</button>
         <button class="btn-sm" id="btnLayerDel" style="color:#f87171;border-color:#7f1d1d">刪除</button>
         <button class="btn-sm" id="btnRepick">重選</button>`;
       $('#btnLayerPrev').onclick=()=>{ if(layers.length){ selectedLayer=(selectedLayer-1+layers.length)%layers.length; updateLayerBox(); renderSubBar(); updatePersistScale(); }};
@@ -727,6 +805,7 @@ function renderSubBar(){
       $('#btnLayerFront').onclick=()=>{ if(selectedLayer<0) return; const a=layers.splice(selectedLayer,1)[0]; layers.push(a); selectedLayer=layers.length-1; renderLayers(); updateLayerBox(); pushHistory(); updatePersistScale(); };
       $('#btnLayerBack').onclick=()=>{ if(selectedLayer<0) return; const a=layers.splice(selectedLayer,1)[0]; layers.unshift(a); selectedLayer=0; renderLayers(); updateLayerBox(); pushHistory(); updatePersistScale(); };
       $('#btnLayerDel').onclick=()=>{ if(selectedLayer<0) return; if(!confirm('刪除選中的這張照片？')) return; layers.splice(selectedLayer,1); selectedLayer=Math.min(selectedLayer, layers.length-1); if(layers.length===0){ hasImage=false; emptyHint.style.display='flex'; hideLayerBox(); ctx.clearRect(0,0,main.width,main.height); } else { renderLayers(); updateLayerBox(); } pushHistory(); renderSubBar(); updatePersistScale(); };
+      $('#btnReplace').onclick=()=>{ if(selectedLayer<0) return; replaceIndex=selectedLayer; fileInput.click(); };
       $('#btnRepick').onclick=()=> fileInput.click();
     } else {
       subBar.innerHTML = `<span style="font-size:12px;color:#aaa">需載入多張照片</span><button class="btn-sm" id="btnRepick">選擇照片</button>`;
@@ -767,7 +846,7 @@ function commitText(){
   // 統一轉為圖層+文字置頂，支援長按刪除與跨照片
   if(layers.length===0 && hasImage) ensureSingleLayer();
   pushHistory();
-  textLayers.push({text:textState.text, x:textState.x, y:textState.y, font:textState.font, size:textState.size, color:textState.color, stroke:textState.stroke, strokeW:textState.strokeW});
+  textLayers.push({text:textState.text, x:textState.x, y:textState.y, font:textState.font, size:textState.size, color:textState.color, stroke:textState.stroke, strokeW:textState.strokeW, rot:0});
   octx.clearRect(0,0,ocan.width,ocan.height);
   if(layers.length) renderLayers();
   else {
@@ -782,7 +861,9 @@ function commitText(){
   pushHistory();
   textState.text=''; textState.placed=false;
   const ti=$('#txtInput'); if(ti) ti.value='';
-  toast(layers.length?'文字已置頂顯示（長按可刪除）':'文字已合併');
+  // 新增後直接選取，可用四角縮放、上方圓點旋轉
+  selectedText=textLayers.length-1; selectedLayer=-1; hideLayerBox(); updateTextBox();
+  toast('已放置文字：拖曳移動、四角縮放、上方圓點旋轉（長按可刪除）');
   return;
 }
 
@@ -790,11 +871,10 @@ let longPressTimer=null, longPressTarget=-1, longPressStart=null;
 function hitText(px,py){
   for(let i=textLayers.length-1;i>=0;i--){
     const t=textLayers[i];
-    const ctx2=document.createElement('canvas').getContext('2d');
-    ctx2.font=`700 ${t.size}px "${t.font}", sans-serif`;
-    const m=ctx2.measureText(t.text);
-    const tw=m.width, th=t.size*1.1;
-    if(px>=t.x-tw/2-8 && px<=t.x+tw/2+8 && py>=t.y-th/2-6 && py<=t.y+th/2+6) return i;
+    const m=measureText(t);
+    let lx=px-t.x, ly=py-t.y;
+    if(t.rot){ const r=-(t.rot||0)*Math.PI/180, c=Math.cos(r), s=Math.sin(r); const nx=lx*c-ly*s, ny=lx*s+ly*c; lx=nx; ly=ny; }
+    if(Math.abs(lx)<=m.w/2+8 && Math.abs(ly)<=m.h/2+6) return i;
   }
   return -1;
 }
@@ -828,14 +908,40 @@ wrap.querySelectorAll('#cropBox .handle').forEach(h=>{
     enableOverlayEvents(true);
     try{ h.setPointerCapture(e.pointerId);}catch{}
   });
+  h.addEventListener('pointermove', onPointerMove);
 });
-// layerBox 已改為純反白燈光，無手把，縮放改用滾輪/雙指
+// layerBox 四角手把：拖曳可縮放選中照片（沿用 crop 的手把樣式）
+wrap.querySelectorAll('#layerBox .handle').forEach(h=>{
+  h.addEventListener('pointerdown', e=>{
+    if(selectedLayer<0 || currentTool==='crop') return;
+    e.stopPropagation(); e.preventDefault();
+    const l=layers[selectedLayer]; if(!l) return;
+    const p=canvasPoint(e);
+    layerDrag={type:h.dataset.ldir, sx:p.x, sy:p.y, ox:l.x, oy:l.y, ow:l.w, oh:l.h, moved:false};
+    try{ h.setPointerCapture(e.pointerId);}catch{}
+  });
+  h.addEventListener('pointermove', onPointerMove);
+});
+// textBox 四角手把：拖曳縮放文字；上方圓點：旋轉文字
+wrap.querySelectorAll('#textBox .handle, #textBox .h-rot').forEach(h=>{
+  h.addEventListener('pointerdown', e=>{
+    if(selectedText<0 || currentTool==='crop') return;
+    const t=textLayers[selectedText]; if(!t) return;
+    e.stopPropagation(); e.preventDefault();
+    const p=canvasPoint(e);
+    const d=Math.hypot(p.x-t.x, p.y-t.y) || 1;
+    textResize={ type:h.dataset.tdir, startDist:d, startSize:t.size, cx:t.x, cy:t.y,
+      startAngle:Math.atan2(p.y-t.y, p.x-t.x)*180/Math.PI, startRot:t.rot||0 };
+    try{ h.setPointerCapture(e.pointerId);}catch{}
+  });
+  h.addEventListener('pointermove', onPointerMove);
+});
 
 function onPointerDown(e){
   if(!hasImage) return;
   const p=canvasPoint(e);
   // 編輯中（尚未合併）的新文字優先拖曳，避免與已合併文字長按刪除衝突
-  if(currentTool==='text'){
+  if(currentTool==='text' && textState.text){
     octx.font=`700 ${textState.size}px "${textState.font}", sans-serif`;
     const m=octx.measureText(textState.text);
     const tw=m.width, th=textState.size*1.1;
@@ -854,11 +960,15 @@ function onPointerDown(e){
     if(th!==-1){
       longPressTarget=th;
       longPressStart={x:p.x,y:p.y};
+      textDragPending={idx:th, sx:p.x, sy:p.y, ox:textLayers[th].x, oy:textLayers[th].y};
+      selectedText=th; selectedLayer=-1; hideLayerBox(); updateTextBox();
       clearTimeout(longPressTimer);
       longPressTimer=setTimeout(()=>{
         if(longPressTarget===th){
           if(confirm('長按刪除此文字？')){
-            textLayers.splice(th,1); renderLayers(); pushHistory(); toast('已刪除文字');
+            textLayers.splice(th,1);
+            if(selectedText>=0){ selectedText=-1; hideTextBox(); }
+            renderLayers(); pushHistory(); toast('已刪除文字');
           }
           longPressTarget=-1;
         }
@@ -867,7 +977,7 @@ function onPointerDown(e){
     }
     const hit=hitLayer(p.x,p.y);
     if(hit!==-1){
-      selectedLayer=hit; updateLayerBox(); updatePersistScale(); if(currentTool==='layout') renderSubBar();
+      selectedLayer=hit; selectedText=-1; hideTextBox(); updateLayerBox(); updatePersistScale(); if(currentTool==='layout') renderSubBar();
       const l=layers[hit];
       layerDrag={type:'move', sx:p.x, sy:p.y, ox:l.x, oy:l.y};
       e.preventDefault(); return;
@@ -880,13 +990,15 @@ function onPointerDown(e){
     if(th!==-1){
       longPressTarget=th;
       longPressStart={x:p.x,y:p.y};
+      textDragPending={idx:th, sx:p.x, sy:p.y, ox:textLayers[th].x, oy:textLayers[th].y};
+      selectedText=th; selectedLayer=-1; hideLayerBox(); updateTextBox();
       clearTimeout(longPressTimer);
       longPressTimer=setTimeout(()=>{
         if(longPressTarget===th){
           if(confirm('長按刪除此文字？')){
             textLayers.splice(th,1);
-            // 單張模式需重繪底圖
-            if(layers.length) renderLayers(); else { ctx.clearRect(0,0,main.width,main.height); ctx.fillStyle='#fff'; ctx.fillRect(0,0,main.width,main.height); /* 需還原底圖？簡化：重新繪製 */ }
+            if(selectedText>=0){ selectedText=-1; hideTextBox(); }
+            if(layers.length) renderLayers(); else { ctx.clearRect(0,0,main.width,main.height); ctx.fillStyle='#fff'; ctx.fillRect(0,0,main.width,main.height); }
             pushHistory(); toast('已刪除文字');
           }
           longPressTarget=-1;
@@ -898,16 +1010,20 @@ function onPointerDown(e){
   if(currentTool==='brush'){
     enableOverlayEvents(true);
     const p=canvasPoint(e);
-    // 若有圖層，先將圖層合成到主畫布（扁平化）再塗鴉
-    if(layers.length>0){ renderLayers(); layers=[]; selectedLayer=-1; hideLayerBox(); }
     brush.drawing=true; brush.pts=[p];
+    // 有選中圖層→只畫在該圖層上；否則才扁平化
+    if(!(layers.length>0 && selectedLayer>=0 && beginLayerPaint())){
+      if(layers.length>0){ renderLayers(); layers=[]; textLayers=[]; selectedLayer=-1; hideLayerBox(); }
+    }
     pushHistory();
-    e.preventDefault(); main.setPointerCapture?.(e.pointerId);
+    e.preventDefault(); try{ main.setPointerCapture?.(e.pointerId); }catch{}
   } else if(currentTool==='mosaic'){
     enableOverlayEvents(true);
     const p=canvasPoint(e);
-    if(layers.length>0){ renderLayers(); layers=[]; selectedLayer=-1; hideLayerBox(); }
     mosaic.drawing=true; mosaic.pts=[p];
+    if(!(layers.length>0 && selectedLayer>=0 && beginLayerPaint())){
+      if(layers.length>0){ renderLayers(); layers=[]; textLayers=[]; selectedLayer=-1; hideLayerBox(); }
+    }
     pushHistory();
     e.preventDefault();
   } else if(currentTool==='text'){
@@ -940,10 +1056,37 @@ function onPointerMove(e){
   }
   if(!hasImage) return;
   const p=canvasPoint(e);
+  if(textDragPending){
+    if(Math.hypot(p.x-textDragPending.sx, p.y-textDragPending.sy) > 6){
+      clearTimeout(longPressTimer); longPressTimer=null; longPressTarget=-1; longPressStart=null;
+      textDrag=textDragPending; textDragPending=null;
+    }
+  }
+  if(textDrag){
+    const t=textLayers[textDrag.idx];
+    if(t){ t.x=textDrag.ox+(p.x-textDrag.sx); t.y=textDrag.oy+(p.y-textDrag.sy); renderLayers(); updateTextBox(); }
+    e.preventDefault(); return;
+  }
+  if(textResize){
+    const t=textLayers[selectedText];
+    if(!t){ textResize=null; }
+    else {
+      if(textResize.type==='rot'){
+        const ang=Math.atan2(p.y-textResize.cy, p.x-textResize.cx)*180/Math.PI;
+        t.rot=Math.round(ang - textResize.startAngle + textResize.startRot);
+      } else {
+        const d=Math.hypot(p.x-textResize.cx, p.y-textResize.cy);
+        t.size=Math.max(10, Math.min(400, Math.round(textResize.startSize*(d/textResize.startDist))));
+      }
+      renderLayers(); updateTextBox();
+      e.preventDefault(); return;
+    }
+  }
   if(layerDrag){
     const l=layers[selectedLayer];
     if(!l) return;
     if(layerDrag.type==='move'){
+      if(Math.abs(p.x-layerDrag.sx)>0.5||Math.abs(p.y-layerDrag.sy)>0.5) layerDrag.moved=true;
       l.x = layerDrag.ox + (p.x-layerDrag.sx);
       l.y = layerDrag.oy + (p.y-layerDrag.sy);
       if(l.cell){
@@ -987,23 +1130,27 @@ function onPointerMove(e){
         nx = Math.max(c.x+1, Math.min(c.x+c.w - nw -1, nx));
         ny = Math.max(c.y+1, Math.min(c.y+c.h - nh -1, ny));
       }
-      l.x=nx; l.y=ny; l.w=nw; l.h=nh;
+      l.x=nx; l.y=ny; l.w=nw; l.h=nh; layerDrag.moved=true;
     }
     renderLayers(); updateLayerBox(); e.preventDefault(); return;
   }
   if(currentTool==='brush' && brush.drawing){
+    const prev=brush.pts[brush.pts.length-1];
     brush.pts.push(p);
-    ctx.strokeStyle=brush.color; ctx.lineWidth=brush.size; ctx.lineCap='round'; ctx.lineJoin='round';
-    if(brush.pts.length>=2){
-      const a=brush.pts[brush.pts.length-2], b=brush.pts[brush.pts.length-1];
-      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
-    } else {
-      ctx.beginPath(); ctx.arc(p.x,p.y,brush.size/2,0,Math.PI*2); ctx.fillStyle=brush.color; ctx.fill();
+    strokeSeg(ctx, prev, p, brush.color, brush.size);
+    if(paintTarget){
+      paintTarget.painted=true;
+      strokeSeg(paintTarget.ctx2, layerLocalPoint(prev), layerLocalPoint(p), brush.color, brush.size*paintTarget.s);
     }
     e.preventDefault();
   } else if(currentTool==='mosaic' && mosaic.drawing){
     mosaic.pts.push(p);
     applyMosaicAt(p.x,p.y, mosaic.size);
+    if(paintTarget){
+      paintTarget.painted=true;
+      const lp=layerLocalPoint(p);
+      mosaicAt(paintTarget.ctx2, paintTarget.cv, lp.x, lp.y, mosaic.size*paintTarget.s);
+    }
     e.preventDefault();
   } else if(currentTool==='text' && textState.dragging){
     textState.x=p.x-activePointer.dx;
@@ -1088,49 +1235,52 @@ function onPointerUp(e){
   if(longPressTimer){ clearTimeout(longPressTimer); longPressTimer=null; }
   longPressTarget=-1;
   longPressStart=null;
+  textDragPending=null;
   if(layerDrag){
+    const moved=layerDrag.moved;
     layerDrag=null;
-    pushHistory();
+    if(moved) pushHistory();
     e.preventDefault();
   }
+  if(textDrag){ textDrag=null; pushHistory(); e.preventDefault(); }
+  if(textResize){ textResize=null; pushHistory(); e.preventDefault(); }
   if(brush.drawing){
     brush.drawing=false;
-    history[histIdx]=main.toDataURL('image/png');
-    history.push(main.toDataURL('image/png')); histIdx=history.length-1; updateUndo();
+    if(paintTarget) endLayerPaint(); else pushHistory();
     enableOverlayEvents(false);
   }
   if(mosaic.drawing){
     mosaic.drawing=false;
-    history.push(main.toDataURL('image/png')); histIdx=history.length-1; updateUndo();
+    if(paintTarget) endLayerPaint(); else pushHistory();
     enableOverlayEvents(false);
   }
   if(textState.dragging){ textState.dragging=false; enableOverlayEvents(false); }
   if(cropState.drag){
-    const was=cropState.drag; cropState.drag=null; enableOverlayEvents(false);
-    // 框選後自動裁切（放開即裁）
-    if(was && cropState.w>12 && cropState.h>12){
-      // 延遲一點避免與點擊衝突
-      setTimeout(()=>{ if(cropState.active) doCrop(); }, 80);
-    }
+    cropState.drag=null; enableOverlayEvents(false);
+    // 不自動裁切，改由下方「裁切」按鈕確認
   }
 }
 
 // Crop
 function initCrop(){
   if(!hasImage) return;
+  hideTextBox();
   cropState.active=true; cropState.ratio=0;
-  // 框選模式：進入時不顯示框，點擊拖曳後才出現
-  cropState.w=0; cropState.h=0;
-  $('#cropBox').style.display='none';
+  if(layers.length && selectedLayer<0){ selectedLayer=0; updateLayerBox(); updatePersistScale(); }
+  // 預設框：內縮 10%，可直接拖曳手把調整
+  const m=0.1;
   if(layers.length && selectedLayer>=0){
-    toast('在選中照片上拖曳框選，放開即裁切');
-  } else if(layers.length){
-    selectedLayer=0; updateLayerBox(); updatePersistScale();
-    toast('已選第一張，請拖曳框選');
+    const l=layers[selectedLayer];
+    cropState.x=l.x + l.w*m; cropState.y=l.y + l.h*m;
+    cropState.w=l.w*(1-2*m); cropState.h=l.h*(1-2*m);
   } else {
-    toast('拖曳框選裁切範圍');
+    cropState.x=main.width*m; cropState.y=main.height*m;
+    cropState.w=main.width*(1-2*m); cropState.h=main.height*(1-2*m);
   }
+  updateCropBox();
+  $('#cropBox').style.display='block';
   enableOverlayEvents(false);
+  toast('拖曳調整框，完成後按「裁切」');
 }
 function hideCrop(){ $('#cropBox').style.display='none'; cropState.active=false; }
 function updateCropBox(){
@@ -1145,6 +1295,26 @@ function updateCropBox(){
 function doCrop(){
   const r=cropState;
   if(r.w<10||r.h<10){ toast('選取範圍太小'); return; }
+  // 單張（無格位）：裁切整個畫布，維持正確尺寸
+  if(layers.length===1 && !layers[0].cell && hasImage){
+    pushHistory();
+    const tmp=document.createElement('canvas');
+    tmp.width=Math.max(1,Math.round(r.w)); tmp.height=Math.max(1,Math.round(r.h));
+    tmp.getContext('2d').drawImage(main, r.x, r.y, r.w, r.h, 0,0, tmp.width, tmp.height);
+    main.width=tmp.width; main.height=tmp.height;
+    ocan.width=tmp.width; ocan.height=tmp.height;
+    textLayers=[];
+    const ni=new Image();
+    ni.onload=()=>{
+      layers=[{img:ni,x:0,y:0,w:main.width,h:main.height,rot:0,baseW:main.width,baseH:main.height}];
+      selectedLayer=0;
+      renderLayers(); updateLayerBox(); fitCanvas(); updateSizeLabel(); updatePersistScale();
+      hideCrop(); currentTool=null; renderSubBar(); updateToolActive();
+      pushHistory(); toast('已裁切');
+    };
+    ni.src=tmp.toDataURL('image/png');
+    return;
+  }
   // 多圖：只裁切選中單張，保留格位
   if(layers.length && selectedLayer>=0){
     const l=layers[selectedLayer];
@@ -1184,13 +1354,40 @@ function doCrop(){
   toast('已裁切');
 }
 // handle resize observer for crop box + layer box
-new ResizeObserver(()=>{ if(cropState.active) updateCropBox(); if(selectedLayer>=0) updateLayerBox(); }).observe(wrap);
+new ResizeObserver(()=>{ if(cropState.active) updateCropBox(); if(selectedLayer>=0) updateLayerBox(); if(selectedText>=0) updateTextBox(); }).observe(wrap);
 
 // Rotate / Flip（若有選中圖層則針對單張）
 function rotate(deg){
-  if(layers.length && selectedLayer>=0){
+  if(selectedText>=0 && textLayers[selectedText]){
+    const t=textLayers[selectedText];
+    t.rot=(((t.rot||0)+deg)%360+360)%360;
+    renderLayers(); updateTextBox(); pushHistory(); toast('已旋轉文字'); return;
+  }
+  const single = layers.length===1 && layers[0] && !layers[0].cell;
+  if(layers.length && selectedLayer>=0 && !single){
     layers[selectedLayer].rot = (layers[selectedLayer].rot + deg) % 360;
     renderLayers(); updateLayerBox(); pushHistory(); toast('已旋轉選中照片'); return;
+  }
+  // 單張：旋轉整個畫布並保持單一圖層（避免只轉圖層被畫布裁掉）
+  if(single && hasImage){
+    const w=main.width, h=main.height;
+    const tmp=document.createElement('canvas');
+    if(Math.abs(deg)===90){ tmp.width=h; tmp.height=w; } else { tmp.width=w; tmp.height=h; }
+    const tc=tmp.getContext('2d');
+    tc.translate(tmp.width/2, tmp.height/2);
+    tc.rotate(deg*Math.PI/180);
+    tc.drawImage(main, -w/2, -h/2);
+    main.width=tmp.width; main.height=tmp.height;
+    ocan.width=tmp.width; ocan.height=tmp.height;
+    ctx.clearRect(0,0,main.width,main.height);
+    ctx.drawImage(tmp,0,0);
+    textLayers=[];
+    const ni=new Image();
+    ni.onload=()=>{ layers=[{img:ni,x:0,y:0,w:main.width,h:main.height,rot:0,baseW:main.width,baseH:main.height}]; selectedLayer=0; renderLayers(); updateLayerBox(); fitCanvas(); updateSizeLabel(); updatePersistScale(); pushHistory(); };
+    ni.src=tmp.toDataURL('image/png');
+    fitCanvas(); updateSizeLabel();
+    toast('已旋轉');
+    return;
   }
   if(layers.length){ renderLayers(); layers=[]; selectedLayer=-1; hideLayerBox(); }
   pushHistory();
@@ -1210,6 +1407,7 @@ function rotate(deg){
   history.push({url, snap:null, w:main.width, h:main.height}); histIdx=history.length-1; updateUndo();
 }
 function flip(dir){
+  if(selectedText>=0 && textLayers[selectedText]){ toast('文字不支援翻轉，請改用旋轉'); return; }
   if(layers.length && selectedLayer>=0){
     const l=layers[selectedLayer];
     const tmp=document.createElement('canvas'); tmp.width=l.img.width; tmp.height=l.img.height;
@@ -1237,25 +1435,63 @@ function flip(dir){
   history.push({url, snap:null, w:main.width, h:main.height}); histIdx=history.length-1; updateUndo();
 }
 
-// Mosaic pixelate
-function applyMosaicAt(cx,cy, size){
+// Mosaic pixelate（可作用在任意畫布：主畫布或單一圖層）
+function mosaicAt(c, srcCanvas, cx, cy, size){
   const s=size*2; // block size
   const x=Math.max(0, Math.round(cx - s*1.2)), y=Math.max(0, Math.round(cy - s*1.2));
-  const w=Math.min(main.width - x, s*2.4), h=Math.min(main.height - y, s*2.4);
+  const w=Math.min(srcCanvas.width - x, s*2.4), h=Math.min(srcCanvas.height - y, s*2.4);
   if(w<=0||h<=0) return;
-  // downscale then upscale
   const block = Math.max(6, Math.round(size*0.9));
   const smallW = Math.max(1, Math.round(w / block));
   const smallH = Math.max(1, Math.round(h / block));
   const tmp=document.createElement('canvas');
   tmp.width=smallW; tmp.height=smallH;
   const tctx=tmp.getContext('2d');
-  // disable smoothing for pixel effect? actually want smoothing off for blocks
   tctx.imageSmoothingEnabled=false;
-  tctx.drawImage(main, x,y,w,h, 0,0, smallW, smallH);
-  ctx.imageSmoothingEnabled=false;
-  ctx.drawImage(tmp, 0,0, smallW, smallH, x,y,w,h);
-  ctx.imageSmoothingEnabled=true;
+  tctx.drawImage(srcCanvas, x,y,w,h, 0,0, smallW, smallH);
+  c.imageSmoothingEnabled=false;
+  c.drawImage(tmp, 0,0, smallW, smallH, x,y,w,h);
+  c.imageSmoothingEnabled=true;
+}
+function applyMosaicAt(cx,cy, size){ mosaicAt(ctx, main, cx, cy, size); }
+
+// ===== 圖層內繪製：塗鴉／馬賽克只影響選中的照片，不扁平化其他圖層 =====
+function beginLayerPaint(){
+  if(selectedLayer<0 || !layers[selectedLayer]) return false;
+  const l=layers[selectedLayer];
+  const cv=document.createElement('canvas');
+  cv.width=Math.max(1, Math.round(l.img.width));
+  cv.height=Math.max(1, Math.round(l.img.height));
+  const c2=cv.getContext('2d');
+  c2.drawImage(l.img, 0,0, cv.width, cv.height);
+  paintTarget={ l, cv, ctx2:c2, s: cv.width / l.w, painted:false };
+  return true;
+}
+// 主畫布座標 → 圖層自身影像座標（含旋轉反算）
+function layerLocalPoint(p){
+  const l=paintTarget.l;
+  let lx, ly;
+  if(l.rot){
+    const cx=l.x+l.w/2, cy=l.y+l.h/2;
+    const dx=p.x-cx, dy=p.y-cy;
+    const rad=-l.rot*Math.PI/180;
+    lx=dx*Math.cos(rad)-dy*Math.sin(rad)+l.w/2;
+    ly=dx*Math.sin(rad)+dy*Math.cos(rad)+l.h/2;
+  } else { lx=p.x-l.x; ly=p.y-l.y; }
+  return {x:lx*paintTarget.s, y:ly*paintTarget.s};
+}
+function strokeSeg(c, a, b, color, width){
+  c.strokeStyle=color; c.fillStyle=color; c.lineWidth=width; c.lineCap='round'; c.lineJoin='round';
+  if(b){ c.beginPath(); c.moveTo(a.x,a.y); c.lineTo(b.x,b.y); c.stroke(); }
+  else { c.beginPath(); c.arc(a.x,a.y,width/2,0,Math.PI*2); c.fill(); }
+}
+function endLayerPaint(){
+  if(!paintTarget) return;
+  const pt=paintTarget; paintTarget=null;
+  if(!pt.painted) return; // 只是點一下，沒實際畫到東西
+  const ni=new Image();
+  ni.onload=()=>{ pt.l.img=ni; renderLayers(); updateLayerBox(); pushHistory(); };
+  ni.src=pt.cv.toDataURL('image/png');
 }
 
 // Layout modal
