@@ -283,7 +283,11 @@ function restoreHistory(idx){
         }
       }catch{}
     }
+    // 修正選取索引，避免還原後指向不存在的文字物件
+    if(selectedText>=textLayers.length) selectedText = textLayers.length? textLayers.length-1 : -1;
+    if(selectedText<0) hideTextBox();
     updateUndo(); updateSizeLabel(); renderTextOverlay(); if(layers.length) updateLayerBox();
+    if(currentTool==='text') renderSubBar();
   };
   img.src=url;
 }
@@ -756,27 +760,63 @@ function renderSubBar(){
     $('#flipH').onclick=()=> flip('h');
     $('#flipV').onclick=()=> flip('v');
   } else if(currentTool==='text'){
+    // 兩種狀態：編輯既有文字物件（點選畫布上的文字即可）或建立新文字
+    const obj = (selectedText>=0 && textLayers[selectedText]) ? textLayers[selectedText] : null;
+    const editing = !!obj;
+    const src = obj || textState;
+    const esc = s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     subBar.innerHTML = `
-      <input type="text" id="txtInput" placeholder="輸入文字" value="${textState.text}">
+      <input type="text" id="txtInput" placeholder="輸入文字" value="${esc(src.text)}">
       <select id="txtFont">
         <option value="Noto Sans TC">黑體</option>
         <option value="serif">明體</option>
         <option value="monospace">等寬</option>
         <option value="cursive">手寫</option>
       </select>
-      <label>大小 <input type="range" id="txtSize" min="12" max="140" value="${textState.size}"></label>
-      <input type="color" id="txtColor" value="${textState.color}">
-      <label>描邊 <input type="range" id="txtStroke" min="0" max="12" value="${textState.strokeW}"></label>
-      <input type="color" id="txtStrokeC" value="${textState.stroke}">
-      <button class="btn-sm" id="txtAdd">放置文字</button>
-      <button class="btn-primary" id="txtCommit">確定合併</button>
+      <label>大小 <input type="range" id="txtSize" min="12" max="140" value="${src.size}"></label>
+      <input type="color" id="txtColor" value="${src.color}">
+      <label>描邊 <input type="range" id="txtStroke" min="0" max="12" value="${src.strokeW}"></label>
+      <input type="color" id="txtStrokeC" value="${src.stroke}">
+      ${editing ? `
+        <span style="font-size:12px;color:#0ea5e9">編輯第 ${selectedText+1}/${textLayers.length} 則</span>
+        <button class="btn-sm" id="txtPrev">◀</button>
+        <button class="btn-sm" id="txtNext">▶</button>
+        <button class="btn-sm" id="txtNew">＋新文字</button>
+        <button class="btn-sm" id="txtDel" style="color:#f87171;border-color:#7f1d1d">刪除</button>
+        <button class="btn-primary" id="txtOk">完成</button>
+      ` : `
+        ${textLayers.length? '<button class="btn-sm" id="txtPick">選取既有文字</button>' : ''}
+        <button class="btn-sm" id="txtAdd">放置文字</button>
+        <button class="btn-primary" id="txtCommit">確定合併</button>
+      `}
     `;
     const inp=$('#txtInput'), f=$('#txtFont'), sz=$('#txtSize'), c=$('#txtColor'), st=$('#txtStroke'), sc=$('#txtStrokeC');
-    f.value=textState.font;
-    const upd=()=>{ textState.text=inp.value; textState.font=f.value; textState.size=parseInt(sz.value); textState.color=c.value; textState.strokeW=parseInt(st.value); textState.stroke=sc.value; if(!textState.placed){ textState.x=main.width/2; textState.y=main.height/2; } renderTextOverlay(); };
+    f.value=src.font;
+    const upd=()=>{
+      if(obj){
+        // 直接改在既有物件上
+        obj.text=inp.value; obj.font=f.value; obj.size=parseInt(sz.value); obj.color=c.value; obj.strokeW=parseInt(st.value); obj.stroke=sc.value;
+        renderLayers(); updateTextBox();
+      } else {
+        textState.text=inp.value; textState.font=f.value; textState.size=parseInt(sz.value); textState.color=c.value; textState.strokeW=parseInt(st.value); textState.stroke=sc.value;
+        if(!textState.placed){ textState.x=main.width/2; textState.y=main.height/2; }
+        renderTextOverlay();
+      }
+    };
     [inp,f,sz,c,st,sc].forEach(e=> e.addEventListener('input',upd));
-    $('#txtAdd').onclick=()=>{ textState.placed=true; textState.x=main.width/2; textState.y=main.height/2; renderTextOverlay(); toast('拖曳可移動文字'); };
-    $('#txtCommit').onclick=commitText;
+    [inp,f,sz,c,st,sc].forEach(e=> e.addEventListener('change',()=>{ if(obj) pushHistory(); }));
+    if(editing){
+      $('#txtPrev').onclick=()=>{ if(!textLayers.length) return; selectedText=(selectedText-1+textLayers.length)%textLayers.length; renderTextOverlay(); renderSubBar(); updateTextBox(); };
+      $('#txtNext').onclick=()=>{ if(!textLayers.length) return; selectedText=(selectedText+1)%textLayers.length; renderTextOverlay(); renderSubBar(); updateTextBox(); };
+      $('#txtNew').onclick=()=>{ selectedText=-1; hideTextBox(); textState.text=''; textState.placed=false; renderTextOverlay(); renderSubBar(); };
+      $('#txtDel').onclick=()=>{ if(confirm('刪除這則文字？')){ deleteTextAt(selectedText); toast('已刪除文字'); } };
+      $('#txtOk').onclick=()=>{ selectedText=-1; hideTextBox(); renderTextOverlay(); renderSubBar(); toast('已結束編輯，可再點畫布上的文字選取'); };
+    } else {
+      $('#txtAdd').onclick=()=>{ textState.placed=true; textState.x=main.width/2; textState.y=main.height/2; renderTextOverlay(); toast('拖曳可移動文字'); };
+      $('#txtCommit').onclick=commitText;
+      const pk=$('#txtPick');
+      if(pk) pk.onclick=()=>{ selectedText=textLayers.length-1; selectedLayer=-1; hideLayerBox(); updateTextBox(); renderTextOverlay(); renderSubBar(); };
+    }
   } else if(currentTool==='brush'){
     subBar.innerHTML = `<label>顏色 <input type="color" id="brColor" value="${brush.color}"></label><label>粗細 <input type="range" id="brSize" min="2" max="40" value="${brush.size}"><span class="range-val" id="brVal">${brush.size}px</span></label><button class="btn-sm" id="brClear">復原筆跡</button><span style="font-size:12px;color:#777">在畫布上拖曳塗鴉</span>`;
     $('#brColor').oninput=e=> brush.color=e.target.value;
@@ -818,6 +858,8 @@ function renderSubBar(){
 function renderTextOverlay(){
   if(currentTool!=='text'){ octx.clearRect(0,0,ocan.width,ocan.height); return; }
   octx.clearRect(0,0,ocan.width,ocan.height);
+  // 正在編輯既有文字物件時，不顯示新文字預覽，避免與物件本身重疊
+  if(selectedText>=0 && textLayers[selectedText]) return;
   const s=textState;
   const isPlaceholder=!s.text;
   const displayText=isPlaceholder?'請輸入文字':s.text;
@@ -861,10 +903,23 @@ function commitText(){
   pushHistory();
   textState.text=''; textState.placed=false;
   const ti=$('#txtInput'); if(ti) ti.value='';
-  // 新增後直接選取，可用四角縮放、上方圓點旋轉
+  // 新增後直接選取，可用四角縮放、上方圓點旋轉，或到下方重新編輯／刪除
   selectedText=textLayers.length-1; selectedLayer=-1; hideLayerBox(); updateTextBox();
-  toast('已放置文字：拖曳移動、四角縮放、上方圓點旋轉（長按可刪除）');
+  if(currentTool==='text'){ renderTextOverlay(); renderSubBar(); }
+  toast('已放置文字：拖曳移動、四角縮放、上方圓點旋轉（下方可重新編輯／刪除）');
   return;
+}
+// 刪除指定的文字物件（工具列按鈕與長按刪除共用）
+function deleteTextAt(i){
+  if(i<0 || !textLayers[i]) return false;
+  textLayers.splice(i,1);
+  selectedText = textLayers.length ? Math.min(i, textLayers.length-1) : -1;
+  if(selectedText<0) hideTextBox();
+  if(layers.length) renderLayers();
+  else if(hasImage){ ctx.clearRect(0,0,main.width,main.height); ctx.fillStyle='#fff'; ctx.fillRect(0,0,main.width,main.height); }
+  updateTextBox(); pushHistory();
+  if(currentTool==='text'){ renderTextOverlay(); renderSubBar(); }
+  return true;
 }
 
 let longPressTimer=null, longPressTarget=-1, longPressStart=null;
@@ -962,14 +1017,11 @@ function onPointerDown(e){
       longPressStart={x:p.x,y:p.y};
       textDragPending={idx:th, sx:p.x, sy:p.y, ox:textLayers[th].x, oy:textLayers[th].y};
       selectedText=th; selectedLayer=-1; hideLayerBox(); updateTextBox();
+      if(currentTool==='text') renderSubBar();
       clearTimeout(longPressTimer);
       longPressTimer=setTimeout(()=>{
         if(longPressTarget===th){
-          if(confirm('長按刪除此文字？')){
-            textLayers.splice(th,1);
-            if(selectedText>=0){ selectedText=-1; hideTextBox(); }
-            renderLayers(); pushHistory(); toast('已刪除文字');
-          }
+          if(confirm('長按刪除此文字？')){ deleteTextAt(th); toast('已刪除文字'); }
           longPressTarget=-1;
         }
       }, 650);
@@ -992,15 +1044,11 @@ function onPointerDown(e){
       longPressStart={x:p.x,y:p.y};
       textDragPending={idx:th, sx:p.x, sy:p.y, ox:textLayers[th].x, oy:textLayers[th].y};
       selectedText=th; selectedLayer=-1; hideLayerBox(); updateTextBox();
+      if(currentTool==='text') renderSubBar();
       clearTimeout(longPressTimer);
       longPressTimer=setTimeout(()=>{
         if(longPressTarget===th){
-          if(confirm('長按刪除此文字？')){
-            textLayers.splice(th,1);
-            if(selectedText>=0){ selectedText=-1; hideTextBox(); }
-            if(layers.length) renderLayers(); else { ctx.clearRect(0,0,main.width,main.height); ctx.fillStyle='#fff'; ctx.fillRect(0,0,main.width,main.height); }
-            pushHistory(); toast('已刪除文字');
-          }
+          if(confirm('長按刪除此文字？')){ deleteTextAt(th); toast('已刪除文字'); }
           longPressTarget=-1;
         }
       }, 650);
