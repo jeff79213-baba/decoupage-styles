@@ -26,14 +26,24 @@ function go(delta) {
 btnPrev.addEventListener("click", () => go(-1));
 btnNext.addEventListener("click", () => go(1));
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { closeLightbox(lightbox); return; }
+  if (lightbox.classList.contains("is-open")) return;
   if (e.key === "ArrowRight") go(1);
   if (e.key === "ArrowLeft") go(-1);
-  if (e.key === "Escape") closeLightbox(lightbox);
 });
 
+render();
+
 root.querySelectorAll("[data-qr]").forEach((el) => {
-  const svg = renderQrSvg(window.qrcode, buildPromptUrl(window.location.origin, el.dataset.qr));
-  el.innerHTML = svg;
+  let svg = "";
+  try {
+    svg = renderQrSvg(window.qrcode, buildPromptUrl(window.location.origin, el.dataset.qr));
+    el.innerHTML = svg;
+  } catch (err) {
+    el.textContent = "QR 產生失敗";
+    console.error("QR 產生失敗", err);
+    return;
+  }
   const open = () => {
     if (caption) caption.textContent = `${el.dataset.promptLabel || ""}｜掃描後可取得提示詞｜點畫面任一處關閉`;
     openLightbox(lightbox, svg);
@@ -60,5 +70,3 @@ if (video && hint) {
   video.querySelectorAll("source").forEach((s) => s.addEventListener("error", showHint));
   if (video.readyState >= 2) hideHint();
 }
-
-render();

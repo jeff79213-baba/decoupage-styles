@@ -13,6 +13,7 @@ export function openLightbox(lightboxEl, svgHtml) {
   if (canvas) canvas.innerHTML = svgHtml;
   lightboxEl.classList.add("is-open");
   lightboxEl.setAttribute("aria-hidden", "false");
+  if (typeof lightboxEl.focus === "function") lightboxEl.focus();
 }
 
 export function closeLightbox(lightboxEl) {
