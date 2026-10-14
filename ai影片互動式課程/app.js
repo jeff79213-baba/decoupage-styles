@@ -1,4 +1,4 @@
-import { CHAPTERS, CHAPTER_COUNT } from "./src/course-data.js";
+import { CHAPTER_COUNT } from "./src/course-data.js";
 import { buildPromptUrl } from "./src/qr-url.js";
 import { nextIndex, prevIndex } from "./src/navigation.js";
 import { renderQrSvg } from "./src/qr.js";
@@ -11,10 +11,6 @@ const btnPrev = root.querySelector('[data-nav="prev"]');
 const btnNext = root.querySelector('[data-nav="next"]');
 
 let current = 0;
-
-function chapterIdAtIndex(i) {
-  return CHAPTERS[i] ? CHAPTERS[i].id : null;
-}
 
 function render() {
   const { index } = setActiveIndex(root, current);
@@ -56,8 +52,13 @@ lightbox.addEventListener("click", () => closeLightbox(lightbox));
 const video = document.getElementById("introVideo");
 const hint = document.querySelector("[data-video-hint]");
 if (video && hint) {
-  video.addEventListener("loadeddata", () => { hint.hidden = true; });
-  video.addEventListener("error", () => { hint.hidden = false; video.hidden = true; });
+  const showHint = () => { hint.hidden = false; };
+  const hideHint = () => { hint.hidden = true; };
+  video.addEventListener("loadeddata", hideHint);
+  video.addEventListener("canplay", hideHint);
+  video.addEventListener("error", showHint);
+  video.querySelectorAll("source").forEach((s) => s.addEventListener("error", showHint));
+  if (video.readyState >= 2) hideHint();
 }
 
 render();

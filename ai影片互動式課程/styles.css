@@ -108,6 +108,7 @@ a { color: var(--accent); }
   cursor: zoom-out;
 }
 .lightbox.is-open { display: grid; }
+.lightbox__inner { display: flex; flex-direction: column; align-items: center; }
 .lightbox__canvas {
   width: min(80vmin, 80vh);
   height: min(80vmin, 80vh);
