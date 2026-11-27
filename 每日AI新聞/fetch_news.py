@@ -48,6 +48,22 @@ AGENT_FEEDS = [
     {"name": "數位時代", "lang": "zh", "url": "https://rss.bnextmedia.com.tw/feed/bnext"},
 ]
 
+# 資安欄：region 決定顯示分組（tw = 台灣、intl = 國際）
+SECURITY_FEEDS = [
+    {"name": "iThome 資安", "lang": "zh", "region": "tw",
+     "url": "https://www.ithome.com.tw/rss/cat/security"},
+    {"name": "The Hacker News", "lang": "en", "region": "intl",
+     "url": "https://feeds.feedburner.com/TheHackersNews"},
+    {"name": "Dark Reading", "lang": "en", "region": "intl",
+     "url": "https://www.darkreading.com/rss.xml"},
+    {"name": "SecurityWeek", "lang": "en", "region": "intl",
+     "url": "https://feeds.feedburner.com/securityweek"},
+]
+
+SECURITY_GOOGLE_QUERY = "資安 OR 駭客 OR 個資外洩 OR 勒索軟體"
+MAX_PER_SECURITY_FEED = 4
+MAX_PER_SECURITY_REGION = 8
+
 CSS = """
     :root{--bg:#f4f6fb;--card:#fff;--ink:#1f2430;--muted:#6b7280;--line:#e5e7eb;
           --accent:#2563eb;--tag:#eef2ff;--tag-ink:#4338ca;}
@@ -245,8 +261,10 @@ def parse_time(entry):
     return datetime(*ts[:6], tzinfo=timezone.utc).astimezone(TAIWAN_TZ)
 
 
-def fetch_feed(feed):
+def fetch_feed(feed, max_items=None, hours=None):
     name, lang = feed["name"], feed["lang"]
+    max_items = MAX_PER_FEED if max_items is None else max_items
+    hours = HOURS_WINDOW if hours is None else hours
     try:
         d = feedparser.parse(feed["url"])
         if not d.entries:
@@ -257,7 +275,7 @@ def fetch_feed(feed):
         return []
 
     now = datetime.now(TAIWAN_TZ)
-    cutoff = now - timedelta(hours=HOURS_WINDOW)
+    cutoff = now - timedelta(hours=hours)
     items = []
     for entry in d.entries[:15]:
         title = strip_html(entry.get("title", "")).strip()
@@ -272,7 +290,7 @@ def fetch_feed(feed):
                       "source": name, "brands": match_brands(title, summary)})
 
     items.sort(key=lambda x: x["time"] or datetime.min.replace(tzinfo=TAIWAN_TZ), reverse=True)
-    items = items[:MAX_PER_FEED]
+    items = items[:max_items]
 
     if lang == "en":
         print(f"  [{name}] {len(items)} 則（翻譯中…）")
@@ -355,6 +373,65 @@ def fetch_google_news():
     return all_items
 
 
+def fetch_security_google_news(limit=MAX_PER_SECURITY_FEED):
+    """用台灣資安關鍵字查 Google News RSS（zh-TW），不篩品牌。"""
+    url = "https://news.google.com/rss/search?" + urlencode(
+        {"q": SECURITY_GOOGLE_QUERY, "hl": "zh-TW", "gl": "TW", "ceid": "TW:zh-Hant"}
+    )
+    try:
+        d = feedparser.parse(url, request_headers=UA)
+    except Exception as e:
+        print(f"  [Google News 資安] 抓取失敗: {e}")
+        return []
+    if not d.entries:
+        print("  [Google News 資安] 0 則")
+        return []
+    cutoff = datetime.now(TAIWAN_TZ) - timedelta(hours=HOURS_WINDOW)
+    items = []
+    for entry in d.entries[:30]:
+        title = strip_html(entry.get("title", "")).strip()
+        if not title:
+            continue
+        published = parse_time(entry)
+        if published and published < cutoff:
+            continue
+        summary = summarize(entry.get("summary") or entry.get("description") or "")
+        items.append({"title": title, "link": entry.get("link", ""), "summary": summary,
+                      "time": published, "source": "Google News", "brands": []})
+    items.sort(key=lambda x: x["time"] or datetime.min.replace(tzinfo=TAIWAN_TZ), reverse=True)
+    items = items[:limit]
+    print(f"  [Google News 資安] {len(items)} 則")
+    return items
+
+
+def merge_security_items(items, limit=MAX_PER_SECURITY_REGION):
+    """依 link 與標題去重、依時間降冪排序，最多 limit 則。"""
+    seen_links, seen_titles, out = set(), set(), []
+    for it in items:
+        link = it.get("link", "")
+        title_key = re.sub(r"\s+", "", it.get("title", ""))
+        if (link and link in seen_links) or (title_key and title_key in seen_titles):
+            continue
+        if link:
+            seen_links.add(link)
+        if title_key:
+            seen_titles.add(title_key)
+        out.append(it)
+    out.sort(key=lambda x: x.get("time") or datetime.min.replace(tzinfo=TAIWAN_TZ), reverse=True)
+    return out[:limit]
+
+
+def fetch_security():
+    """抓取資安欄：回傳 {'tw': [...], 'intl': [...]}，任一來源失敗不影響其他欄位。"""
+    pools = {"tw": [], "intl": []}
+    for feed in SECURITY_FEEDS:
+        print(f"▸ 抓取 {feed['name']}…")
+        pools[feed["region"]].extend(fetch_feed(feed, max_items=MAX_PER_SECURITY_FEED))
+    print("▸ 抓取 Google News 台灣資安新聞…")
+    pools["tw"].extend(fetch_security_google_news())
+    return {region: merge_security_items(items) for region, items in pools.items()}
+
+
 def fmt_time(dt):
     return dt.strftime("%m/%d %H:%M") if dt else ""
 
@@ -420,7 +497,43 @@ def build_health_html(latest, theme_title, theme_desc, theme_items):
     return sec
 
 
-def build_page_html(results, agent_items, generated_at, health=None, github_data=None):
+SECURITY_REGIONS = [
+    ("tw", "🇹🇼 台灣資安新聞"),
+    ("intl", "🌍 國際資安新聞"),
+]
+
+
+def security_card_html(it):
+    """資安新聞卡：標題連結 + 摘要 + meta（來源、翻譯、時間）。"""
+    badge = f"<span class='badge'>{html.escape(it.get('source', ''))}</span>"
+    tr = "<span class='badge'>翻譯</span>" if it.get("orig") else ""
+    t = fmt_time(it.get("time"))
+    orig_title, orig_summary = orig_lines(it.get("orig", {}))
+    return (
+        f"<div class='card'><a href='{html.escape(it.get('link', ''))}' target='_blank' rel='noopener'>"
+        f"{html.escape(it.get('title', ''))}</a>{orig_title}"
+        f"<div class='summary'>{html.escape(it.get('summary', ''))}</div>{orig_summary}"
+        f"<div class='meta'>{badge}{tr}<span>{t}</span></div></div>"
+    )
+
+
+def build_security_html(security):
+    """產生資安分頁 HTML：台灣、國際兩區；都抓不到時顯示空訊息。"""
+    security = security or {}
+    secs = []
+    for region, heading in SECURITY_REGIONS:
+        items = security.get(region) or []
+        if not items:
+            continue
+        cards = "\n".join(security_card_html(it) for it in items)
+        secs.append(f"<section><h2>{heading} <span class='count'>({len(items)} 則)</span></h2>"
+                    f"{cards}</section>")
+    if not secs:
+        return "<p>今天沒有抓到資安新聞，請稍後再試。</p>"
+    return "\n".join(secs)
+
+
+def build_page_html(results, agent_items, generated_at, health=None, github_data=None, security=None):
     try:
         github_frag = github_rank.build_github_html(github_data)
     except Exception as e:
@@ -453,6 +566,7 @@ def build_page_html(results, agent_items, generated_at, health=None, github_data
     if not general:
         general = ["<p>今天沒有抓到新聞，請稍後再試。</p>"]
     agent = agent_section_html(agent_items)
+    security_frag = build_security_html(security)
     page = f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -465,12 +579,13 @@ def build_page_html(results, agent_items, generated_at, health=None, github_data
 <div class="wrap">
 <header>
   <h1>📰 每日新聞</h1>
-  <div class="date">更新時間：{html.escape(generated_at)}　｜　AI Agent 欄來源：Google News、數位時代 + 品牌關鍵字搜尋　｜　GitHub 欄來源：GitHub Search API</div>
+  <div class="date">更新時間：{html.escape(generated_at)}　｜　AI Agent 欄來源：Google News、數位時代 + 品牌關鍵字搜尋　｜　資安欄來源：iThome 資安、Google News（台灣）、The Hacker News、Dark Reading、SecurityWeek　｜　GitHub 欄來源：GitHub Search API</div>
 </header>
 <div class="tabs">
   <button type="button" class="tab active" data-tab="ai-news" onclick="switchTab('ai-news')">AI 新聞</button>
   <button type="button" class="tab" data-tab="ai-agent" onclick="switchTab('ai-agent')">AI Agent</button>
   <button type="button" class="tab" data-tab="health" onclick="switchTab('health')">健康</button>
+  <button type="button" class="tab" data-tab="security" onclick="switchTab('security')">資安</button>
   <button type="button" class="tab" data-tab="github" onclick="switchTab('github')">GitHub 熱門</button>
 </div>
 <div id="ai-news" class="panel active">
@@ -482,10 +597,13 @@ def build_page_html(results, agent_items, generated_at, health=None, github_data
 <div id="health" class="panel">
 {health_frag}
 </div>
+<div id="security" class="panel">
+{security_frag}
+</div>
 <div id="github" class="panel">
 {github_frag}
 </div>
-<footer>由 fetch_news.py 自動產生　・　每日自動更新　・　健康欄來源：康健　・　GitHub 欄來源：GitHub Search API</footer>
+<footer>由 fetch_news.py 自動產生　・　每日自動更新　・　健康欄來源：康健　・　資安欄來源：iThome 資安、Google News、The Hacker News、Dark Reading、SecurityWeek　・　GitHub 欄來源：GitHub Search API</footer>
 </div>
 <script>
 function switchTab(id){{
@@ -498,8 +616,8 @@ function switchTab(id){{
     return page
 
 
-def render_html(results, agent_items, generated_at, health=None, github_data=None):
-    page = build_page_html(results, agent_items, generated_at, health, github_data)
+def render_html(results, agent_items, generated_at, health=None, github_data=None, security=None):
+    page = build_page_html(results, agent_items, generated_at, health, github_data, security)
     with open(OUT_FILE, "w", encoding="utf-8") as f:
         f.write(page)
     total = sum(len(v) for v in results.values()) + len(agent_items)
@@ -533,6 +651,12 @@ def main():
     ch_theme_title, ch_theme_desc, ch_theme_items = fetch_ch_theme()
     health = {"latest": ch_latest, "theme_title": ch_theme_title,
               "theme_desc": ch_theme_desc, "theme_items": ch_theme_items}
+    print("▸ 抓取資安新聞…")
+    try:
+        security = fetch_security()
+    except Exception as e:
+        print(f"  [資安] 抓取失敗（不影響其他欄位）: {e}")
+        security = {"tw": [], "intl": []}
     print("▸ 抓取 GitHub 熱門專案…")
     # 排程以 WshShell.Run(..., 0) 隱藏主控台執行，stdout 直接被丟棄，
     # github_rank 的 [GitHub] 診斷（翻譯失敗、快取結構異常）會全部消失。
@@ -552,17 +676,21 @@ def main():
     for ln in gh_diag:
         print(ln)
     generated_at = datetime.now(TAIWAN_TZ).strftime("%Y-%m-%d %H:%M")
-    render_html(results, agent_items, generated_at, health, gh_data)
+    render_html(results, agent_items, generated_at, health, gh_data, security)
 
+    sec_tw = len(security.get("tw") or [])
+    sec_intl = len(security.get("intl") or [])
     sources = [f["name"] for f in FEEDS] + [f["name"] for f in AGENT_FEEDS] + ["Google News"]
     ok = sum(1 for name in sources if source_items.get(name))
-    total = sum(len(v) for v in results.values()) + len(agent_items) + len(ch_latest) + len(ch_theme_items)
+    total = (sum(len(v) for v in results.values()) + len(agent_items) + len(ch_latest)
+             + len(ch_theme_items) + sec_tw + sec_intl)
     gh_top = len(gh_data.get("top") or [])
     gh_hot = len(gh_data.get("hot") or [])
     gh_note = "（沿用舊資料）" if gh_data.get("stale") else ""
     gh_ranked = list(gh_data.get("top") or []) + list(gh_data.get("hot") or [])
     gh_zh = sum(1 for r in gh_ranked if (r or {}).get("desc_zh"))
     line = (f"[{generated_at}] 完成：{ok}/{len(sources)} 來源成功，共 {total} 則；"
+            f"資安欄：台灣 {sec_tw} 則、國際 {sec_intl} 則；"
             f"GitHub 欄：星數榜 {gh_top} 則、爆款榜 {gh_hot} 則{gh_note}；"
             f"描述中文翻譯 {gh_zh}/{len(gh_ranked)} 成功\n")
     for ln in gh_diag:

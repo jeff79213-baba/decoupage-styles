@@ -2083,13 +2083,15 @@ class TestPageWithGithubTab(unittest.TestCase):
                 mock.patch.object(fn, "fetch_google_news", return_value=[]), \
                 mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
                 mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn, "fetch_security", return_value={"tw": [], "intl": []}), \
                 mock.patch.object(fn.github_rank, "fetch_github_rank",
                                   side_effect=RuntimeError("network down")), \
                 mock.patch.object(fn, "render_html") as render, \
                 mock.patch("builtins.open", mock.mock_open()):
             fn.main()
-        self.assertEqual(len(render.call_args.args), 5)
+        self.assertEqual(len(render.call_args.args), 6)
         self.assertEqual(render.call_args.args[4], {})
+        self.assertEqual(render.call_args.args[5], {"tw": [], "intl": []})
 
     def _run_main_with_github(self, gh_data):
         """跑一次 main()，回傳寫進 run_log.txt 的內容。"""
@@ -2098,6 +2100,7 @@ class TestPageWithGithubTab(unittest.TestCase):
                 mock.patch.object(fn, "fetch_google_news", return_value=[]), \
                 mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
                 mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn, "fetch_security", return_value={"tw": [], "intl": []}), \
                 mock.patch.object(fn.github_rank, "fetch_github_rank",
                                   return_value=gh_data), \
                 mock.patch.object(fn, "render_html"), \
@@ -2116,6 +2119,7 @@ class TestPageWithGithubTab(unittest.TestCase):
                 mock.patch.object(fn, "fetch_google_news", return_value=[]), \
                 mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
                 mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn, "fetch_security", return_value={"tw": [], "intl": []}), \
                 mock.patch.object(fn.github_rank, "fetch_github_rank", side_effect=noisy), \
                 mock.patch.object(fn, "render_html"), \
                 mock.patch("builtins.open", mock.mock_open()) as m:
@@ -2134,6 +2138,7 @@ class TestPageWithGithubTab(unittest.TestCase):
                 mock.patch.object(fn, "fetch_google_news", return_value=[]), \
                 mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
                 mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn, "fetch_security", return_value={"tw": [], "intl": []}), \
                 mock.patch.object(fn.github_rank, "fetch_github_rank",
                                   side_effect=RuntimeError("network down")), \
                 mock.patch.object(fn, "render_html"), \
@@ -2141,6 +2146,199 @@ class TestPageWithGithubTab(unittest.TestCase):
             fn.main()
         written = m().write.call_args_list[-1][0][0]
         self.assertIn("抓取失敗（不影響新聞輸出）", written)
+
+
+class TestMergeSecurityItems(unittest.TestCase):
+    def item(self, title, link, time, source="S", orig=None):
+        it = {"title": title, "link": link, "summary": "", "time": time,
+              "source": source, "brands": []}
+        if orig:
+            it["orig"] = orig
+        return it
+
+    def test_dedupe_by_link(self):
+        a = self.item("A", "https://x/1", None)
+        b = self.item("B", "https://x/1", None)
+        self.assertEqual(len(fn.merge_security_items([a, b])), 1)
+
+    def test_dedupe_by_title_ignoring_whitespace(self):
+        a = self.item("同一 則新聞", "https://x/1", None)
+        b = self.item("同一則新聞", "https://x/2", None)
+        self.assertEqual(len(fn.merge_security_items([a, b])), 1)
+
+    def test_sort_by_time_desc(self):
+        old = self.item("old", "https://x/1", datetime(2026, 11, 26, 10, 0, tzinfo=TW))
+        new = self.item("new", "https://x/2", datetime(2026, 11, 27, 10, 0, tzinfo=TW))
+        self.assertEqual([i["title"] for i in fn.merge_security_items([old, new])],
+                         ["new", "old"])
+
+    def test_caps_at_limit(self):
+        items = [self.item(f"T{i}", f"https://x/{i}", None) for i in range(12)]
+        self.assertEqual(len(fn.merge_security_items(items, limit=8)), 8)
+
+    def test_keeps_items_without_brands(self):
+        self.assertEqual(len(fn.merge_security_items([self.item("純資安", "https://x/1", None)])), 1)
+
+    def test_none_time_sorted_last(self):
+        timed = self.item("timed", "https://x/1", datetime(2026, 11, 27, 10, 0, tzinfo=TW))
+        untimed = self.item("untimed", "https://x/2", None)
+        self.assertEqual([i["title"] for i in fn.merge_security_items([untimed, timed])],
+                         ["timed", "untimed"])
+
+
+class TestBuildSecurityHtml(unittest.TestCase):
+    def items(self, n=1, source="iThome 資安", orig=None):
+        return [{"title": f"資安新聞{i}", "link": f"https://x/{i}", "summary": "摘要",
+                 "time": datetime(2026, 11, 27, 9, 0, tzinfo=TW), "source": source,
+                 "brands": [], "orig": orig} for i in range(n)]
+
+    def test_tw_section(self):
+        html = fn.build_security_html({"tw": self.items(2), "intl": []})
+        self.assertIn("台灣資安新聞", html)
+        self.assertIn("(2 則)", html)
+        self.assertNotIn("國際資安新聞", html)
+
+    def test_intl_section(self):
+        html = fn.build_security_html({"tw": [], "intl": self.items(1, source="The Hacker News")})
+        self.assertIn("國際資安新聞", html)
+        self.assertIn("The Hacker News", html)
+        self.assertNotIn("台灣資安新聞", html)
+
+    def test_both_regions(self):
+        html = fn.build_security_html({"tw": self.items(1), "intl": self.items(1, "Dark Reading")})
+        self.assertIn("台灣資安新聞", html)
+        self.assertIn("國際資安新聞", html)
+
+    def test_empty_and_none_show_message(self):
+        msg = "今天沒有抓到資安新聞，請稍後再試。"
+        self.assertIn(msg, fn.build_security_html({}))
+        self.assertIn(msg, fn.build_security_html(None))
+        self.assertIn(msg, fn.build_security_html({"tw": [], "intl": []}))
+
+    def test_translated_item_shows_orig_and_badge(self):
+        items = self.items(1, source="SecurityWeek", orig={"title": "Original title"})
+        html = fn.build_security_html({"tw": [], "intl": items})
+        self.assertIn("翻譯", html)
+        self.assertIn("Original title", html)
+        self.assertIn("class='orig'", html)
+
+    def test_untranslated_item_has_no_translate_badge(self):
+        html = fn.build_security_html({"tw": self.items(1), "intl": []})
+        self.assertNotIn(">翻譯<", html)
+
+    def test_escapes_html(self):
+        items = self.items(1)
+        items[0]["title"] = "<script>alert(1)</script>"
+        html = fn.build_security_html({"tw": items, "intl": []})
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;", html)
+
+
+class TestSecurityPageTab(unittest.TestCase):
+    def test_tab_button_present(self):
+        html = fn.build_page_html({}, [], "2026-11-27 07:00")
+        self.assertIn('data-tab="security"', html)
+        self.assertIn("switchTab('security')", html)
+        self.assertIn(">資安<", html)
+
+    def test_panel_hidden_by_default(self):
+        html = fn.build_page_html({}, [], "2026-11-27 07:00")
+        self.assertIn('id="security" class="panel"', html)
+
+    def test_empty_state(self):
+        html = fn.build_page_html({}, [], "2026-11-27 07:00")
+        self.assertIn("今天沒有抓到資安新聞，請稍後再試。", html)
+
+    def test_items_rendered(self):
+        security = {"tw": [{"title": "台灣資安大事件", "link": "https://x/1", "summary": "s",
+                            "time": datetime(2026, 11, 27, 9, 0, tzinfo=TW),
+                            "source": "iThome 資安", "brands": []}], "intl": []}
+        html = fn.build_page_html({}, [], "2026-11-27 07:00", security=security)
+        self.assertIn("台灣資安大事件", html)
+        self.assertIn("https://x/1", html)
+
+    def test_source_note_in_header_and_footer(self):
+        html = fn.build_page_html({}, [], "2026-11-27 07:00")
+        self.assertEqual(html.count("資安欄來源"), 2)
+
+
+class TestFetchSecurity(unittest.TestCase):
+    def test_groups_by_region_and_dedupes(self):
+        def fake_feed(feed, max_items=None):
+            return [{"title": "同一標題", "link": "https://x/1", "summary": "",
+                     "time": None, "source": feed["name"], "brands": []}]
+
+        with mock.patch.object(fn, "fetch_feed", side_effect=fake_feed), \
+                mock.patch.object(fn, "fetch_security_google_news", return_value=[]):
+            sec = fn.fetch_security()
+        self.assertEqual(len(sec["tw"]), 1)
+        self.assertEqual(len(sec["intl"]), 1)
+        self.assertEqual(sec["tw"][0]["source"], "iThome 資安")
+
+    def test_passes_per_feed_cap(self):
+        with mock.patch.object(fn, "fetch_feed", return_value=[]) as feed, \
+                mock.patch.object(fn, "fetch_security_google_news", return_value=[]):
+            fn.fetch_security()
+        self.assertEqual(len(feed.call_args_list), len(fn.SECURITY_FEEDS))
+        for call in feed.call_args_list:
+            self.assertEqual(call.kwargs.get("max_items"), fn.MAX_PER_SECURITY_FEED)
+
+    def test_google_items_go_to_tw(self):
+        g = [{"title": "台灣新聞", "link": "https://g/1", "summary": "",
+              "time": None, "source": "Google News", "brands": []}]
+        with mock.patch.object(fn, "fetch_feed", return_value=[]), \
+                mock.patch.object(fn, "fetch_security_google_news", return_value=g):
+            sec = fn.fetch_security()
+        self.assertEqual([i["title"] for i in sec["tw"]], ["台灣新聞"])
+        self.assertEqual(sec["intl"], [])
+
+
+class TestFetchSecurityGoogleNews(unittest.TestCase):
+    def entry(self, title, hours_ago=1, link="https://x/1"):
+        t = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+        return {"title": title, "link": link, "summary": "s", "published_parsed": t.timetuple()}
+
+    def test_parses_entries_without_brand_filter(self):
+        with mock.patch.object(fn.feedparser, "parse",
+                               return_value=mock.Mock(entries=[self.entry("純資安新聞")])):
+            items = fn.fetch_security_google_news()
+        self.assertEqual([i["title"] for i in items], ["純資安新聞"])
+        self.assertEqual(items[0]["source"], "Google News")
+
+    def test_filters_old_entries(self):
+        entries = [self.entry("舊聞", hours_ago=fn.HOURS_WINDOW + 5),
+                   self.entry("新訊", hours_ago=1, link="https://x/2")]
+        with mock.patch.object(fn.feedparser, "parse", return_value=mock.Mock(entries=entries)):
+            items = fn.fetch_security_google_news()
+        self.assertEqual([i["title"] for i in items], ["新訊"])
+
+    def test_caps_at_limit(self):
+        entries = [self.entry(f"T{i}", link=f"https://x/{i}") for i in range(10)]
+        with mock.patch.object(fn.feedparser, "parse", return_value=mock.Mock(entries=entries)):
+            items = fn.fetch_security_google_news(limit=4)
+        self.assertEqual(len(items), 4)
+
+    def test_empty_entries_returns_empty(self):
+        with mock.patch.object(fn.feedparser, "parse", return_value=mock.Mock(entries=[])):
+            self.assertEqual(fn.fetch_security_google_news(), [])
+
+
+class TestRunLogSecurityCounts(unittest.TestCase):
+    def test_run_log_reports_security_counts(self):
+        security = {"tw": [{"title": "A", "link": "https://x/1", "summary": "",
+                            "time": None, "source": "iThome 資安", "brands": []}],
+                    "intl": []}
+        with mock.patch.object(fn, "fetch_feed", return_value=[]), \
+                mock.patch.object(fn, "fetch_google_news", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_latest", return_value=[]), \
+                mock.patch.object(fn, "fetch_ch_theme", return_value=(None, None, [])), \
+                mock.patch.object(fn, "fetch_security", return_value=security), \
+                mock.patch.object(fn.github_rank, "fetch_github_rank", return_value={}), \
+                mock.patch.object(fn, "render_html"), \
+                mock.patch("builtins.open", mock.mock_open()) as m:
+            fn.main()
+        written = m().write.call_args_list[-1][0][0]
+        self.assertIn("資安欄：台灣 1 則、國際 0 則", written)
 
 
 if __name__ == "__main__":

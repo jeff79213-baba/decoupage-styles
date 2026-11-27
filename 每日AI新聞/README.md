@@ -69,6 +69,18 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 
 > API 需帶 `api-key` header（康健前端公開 client key，定義於 `fetch_news.py` 的 `API_CH_KEY`）。
 
+## 資安欄來源（台灣＋國際，每區最多 8 則）
+
+| 分區 | 來源 | 語言 | 網址 |
+|------|------|------|------|
+| 🇹🇼 台灣 | iThome（資安分類） | 中文 | https://www.ithome.com.tw/rss/cat/security |
+| 🇹🇼 台灣 | Google News 台灣資安關鍵字 | 中文 | `資安 OR 駭客 OR 個資外洩 OR 勒索軟體`（hl=zh-TW） |
+| 🌍 國際 | The Hacker News | 英文（自動翻中文） | https://feeds.feedburner.com/TheHackersNews |
+| 🌍 國際 | Dark Reading | 英文（自動翻中文） | https://www.darkreading.com/rss.xml |
+| 🌍 國際 | SecurityWeek | 英文（自動翻中文） | https://feeds.feedburner.com/securityweek |
+
+> 每個來源最多 4 則，分區內依連結與標題去重、依時間降冪排序後取前 8 則；英文標題與摘要會自動翻成中文並保留原文小字。來源增減改 `SECURITY_FEEDS`。
+
 ## 排程任務
 
 - 名稱：`每日AI新聞抓取`
@@ -86,6 +98,9 @@ C:\Users\TW-10\Documents\firebase雲端資料夾\.venv\Scripts\python.exe fetch_
 | `HOURS_WINDOW` | 30 | 只抓最近 30 小時的新聞 |
 | `MAX_PER_FEED` | 6 | 每個來源最多幾則 |
 | `FEEDS` | 4 家 | 增減來源直接改這裡 |
+| `SECURITY_FEEDS` | 4 家 | 資安欄來源（`region` 分 `tw`／`intl`） |
+| `MAX_PER_SECURITY_FEED` | 4 | 資安欄每個來源最多幾則 |
+| `MAX_PER_SECURITY_REGION` | 8 | 資安欄台灣／國際各最多幾則 |
 
 ## GitHub 欄相關參數（github_rank.py 頂部）
 
