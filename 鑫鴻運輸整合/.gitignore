@@ -1,0 +1,9 @@
+# 客戶資料 Excel（含姓名/電話/地址個資）嚴禁上傳
+*.xlsx
+*.xls
+*.csv
+# 打包產物與快取
+__pycache__/
+v0-最簡版/dist/
+v0-最簡版/build_tmp/
+v0-最簡版/*.spec
