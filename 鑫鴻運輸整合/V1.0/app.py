@@ -104,8 +104,8 @@ def run_gui():
     top.pack(fill="x", padx=8, pady=6)
     tk.Button(top, text="匯入九州檔", command=lambda: load_file(True)).pack(side="left", padx=2)
     tk.Button(top, text="匯入出貨1119自提檔", command=lambda: load_file(False)).pack(side="left", padx=2)
-    tk.Button(top, text="重新編排（依方數）", command=repack).pack(side="left", padx=2)
-    tk.Button(top, text="匯出編排結果 Excel", command=do_export).pack(side="left", padx=2)
+    tk.Button(top, text="重新編排（依方數）", command=lambda: repack()).pack(side="left", padx=2)
+    tk.Button(top, text="匯出編排結果 Excel", command=lambda: do_export()).pack(side="left", padx=2)
 
     # 車輛目標設定
     tgt_frame = tk.Frame(root)
