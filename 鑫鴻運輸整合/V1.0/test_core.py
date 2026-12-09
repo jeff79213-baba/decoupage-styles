@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0 核心邏輯自動測試：python test_core.py"""
+"""V1.0 核心邏輯自動測試：python test_core.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core

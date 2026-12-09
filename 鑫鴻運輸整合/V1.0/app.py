@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-鑫鴻運輸 v0 最簡版（桌面視窗）
+鑫鴻運輸排單系統 V1.0（桌面視窗）
 用法：
-  雙擊 啟動v0.bat            → 開啟視窗版
-  python app.py --cli 檔1 檔2 → 命令列版（匯入→分區→編排，印結果並存 編排結果.xlsx）
+  雙擊 啟動V1.0.bat          → 開啟視窗版，再手動按按鈕匯入 Excel
+  python app.py --cli 檔1 檔2 → 命令列版（匯入→分區→編排，印結果並存 編排結果.xlsx；檔案路徑必填）
 """
 import os
 import sys
@@ -95,7 +95,7 @@ def run_gui():
     from tkinter import ttk, filedialog, messagebox
 
     root = tk.Tk()
-    root.title("鑫鴻運輸｜排單 v0 最簡版（匯入→分區→依方數編排）")
+    root.title("鑫鴻運輸｜排單系統 V1.0（匯入→分區→依方數編排）")
     root.geometry("1280x780")
 
     state = {"orders": []}
@@ -119,7 +119,7 @@ def run_gui():
         tgt_vars[v["name"]] = var
     tk.Label(tgt_frame, text="（例：大車A 今天只想跑 8 方就填 8）").pack(side="left")
 
-    status = tk.Label(root, text="請先匯入 Excel（或啟動時自動載入範例檔）", anchor="w")
+    status = tk.Label(root, text="請按上方按鈕手動匯入 Excel", anchor="w")
     status.pack(fill="x", padx=8, pady=2)
 
     paned = tk.PanedWindow(root, orient="horizontal")
@@ -211,24 +211,14 @@ def run_gui():
         refresh_table()
         repack()
 
-    # 啟動自動載入資料夾內兩份範例檔（若存在）
-    for cand, fn in [("12-4九州发货明细.xlsx", core.import_jiuzhou), ("出貨1119自提.xlsx", core.import_chuhuo1119)]:
-        p = os.path.join(PARENT, cand)
-        if os.path.exists(p):
-            try:
-                state["orders"] += fn(p)
-            except Exception:
-                pass
-    if state["orders"]:
-        refresh_table()
-        repack()
-
     root.mainloop()
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--cli":
-        files = sys.argv[2:] or [os.path.join(PARENT, "12-4九州发货明细.xlsx"),
-                                  os.path.join(PARENT, "出貨1119自提.xlsx")]
+        files = sys.argv[2:]
+        if not files:
+            print("用法：python app.py --cli <Excel檔1> [Excel檔2 ...]（請手動指定要匯入的檔案）")
+            sys.exit(2)
         run_cli(files)
     else:
         run_gui()
