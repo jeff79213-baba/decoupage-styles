@@ -30,6 +30,26 @@ export function padDisplayEnd(str, width) {
   return s + ' '.repeat(Math.max(0, width - displayWidth(s)))
 }
 
+// 從程式開頭註解解析：
+//   O0026(B3101=D+E)(CGJ1-005-V0)
+//   (2026.05.28)
+// 圖號 = B3101=D+E，客戶單號 = CGJ1-005-V0（[客戶名編碼]-[序號]-[版次]）
+export function extractHeaderInfo(text) {
+  const preview = String(text ?? '').split(/\r?\n/).slice(0, 15).join('\n')
+  const comments = [...preview.matchAll(/\(([^)]*)\)/g)].map(m => m[1].trim()).filter(Boolean)
+
+  const isOrderNo = (c) => /^[A-Za-z][A-Za-z0-9]*-\d+-[A-Za-z0-9]+$/.test(c)
+  const isDrawingNo = (c) => /^[A-Za-z]{1,4}\d{2,}[=+]/.test(c)
+
+  const orderNo = comments.find(isOrderNo) || ''
+  const drawingNo =
+    comments.find(c => isDrawingNo(c) && c !== orderNo) ||
+    comments.find(c => /^[A-Za-z]\d{3,}$/.test(c) && c !== orderNo) ||
+    ''
+
+  return { orderNo, drawingNo }
+}
+
 export function buildToolTableText(tools, showTypeColumn = true) {
   const headers = ['刀號', 'N號', '刀具名稱', '刀桿名稱']
   if (showTypeColumn) headers.push('加工類型')

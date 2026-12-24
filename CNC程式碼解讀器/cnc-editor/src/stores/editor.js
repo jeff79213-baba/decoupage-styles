@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
 import { parseNC } from '../parsers/ncParser'
 import { checkNC } from '../utils/codeChecker'
-import { buildToolTableText } from '../utils/toolTableText'
+import { buildToolTableText, extractHeaderInfo } from '../utils/toolTableText'
 
 const checkTimers = {}
 let toastTimer = null
@@ -371,7 +371,12 @@ export const useEditorStore = defineStore('editor', {
     downloadToolTable() {
       const tools = this.tools
       if (!tools.length) return
-      const text = '\uFEFF' + buildToolTableText(tools, this.showTypeColumn)
+      const { orderNo, drawingNo } = extractHeaderInfo(this.activeFile?.rawText || '')
+      const head = []
+      if (orderNo) head.push(`客戶單號：${orderNo}`)
+      if (drawingNo) head.push(`圖號：${drawingNo}`)
+      const table = buildToolTableText(tools, this.showTypeColumn)
+      const text = '\uFEFF' + (head.length ? head.join('\r\n') + '\r\n\r\n' : '') + table
       const baseName = (this.currentFileName || 'program').replace(/\.nc$/i, '')
       this.triggerDownload(text, baseName + '_刀號表.txt')
     },

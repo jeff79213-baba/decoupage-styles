@@ -603,13 +603,14 @@ describe('editor store 儲存與另存新檔', () => {
     expect(store.isFileDirty(1)).toBe(false)
   })
 
-  it('downloadToolTable 輸出對齊刀表（UTF-8 BOM、無 tab）', () => {
+  it('downloadToolTable 最上方為客戶單號、第二排圖號、再來是對齊刀表（UTF-8 BOM、無 tab）', () => {
     const store = useEditorStore()
+    const rawText = '%\nO0026(B3101=D+E)(CGJ1-005-V0)\n(2026.05.28)\nM30\n'
     store.$patch({
       files: [{
         id: 1,
-        fileName: 'A.NC',
-        rawText: 'M30\n',
+        fileName: 'D.NC',
+        rawText,
         parsed: {
           lines: ['M30'], blocks: [], variables: [], coordinates: [], lineCoords: [],
           tools: [{ toolNo: 1, n: 'N1', toolName: 'FM-125M-435', holderName: 'FMA38.1-45', type: '面銑' }]
@@ -623,8 +624,13 @@ describe('editor store 儲存與另存新檔', () => {
     store.downloadToolTable()
     expect(spy).toHaveBeenCalledTimes(1)
     const [text, filename] = spy.mock.calls[0]
-    expect(filename).toBe('A_刀號表.txt')
+    expect(filename).toBe('D_刀號表.txt')
     expect(text.startsWith('\uFEFF')).toBe(true)
+    const lines = text.slice(1).split('\r\n')
+    expect(lines[0]).toBe('客戶單號：CGJ1-005-V0')
+    expect(lines[1]).toBe('圖號：B3101=D+E')
+    expect(lines[2]).toBe('')
+    expect(lines[3]).toContain('刀號')
     expect(text).not.toContain('\t')
     expect(text).toContain('FM-125M-435')
     expect(text).toContain('面銑')
