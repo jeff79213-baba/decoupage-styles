@@ -238,7 +238,7 @@ watch(() => store.effectiveSyntaxColors, async () => {
   view2 = null
   if (editorContainer.value) view = createView(editorContainer.value)
   if (splitPane.value && splitContainer.value) view2 = createView(splitContainer.value)
-  if (pos <= view.state.doc.length) {
+  if (view && pos <= view.state.doc.length) {
     view.dispatch({ selection: { anchor: pos } })
   }
   if (view2 && pos2 != null && pos2 <= view2.state.doc.length) {

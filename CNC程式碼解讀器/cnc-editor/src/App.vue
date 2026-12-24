@@ -83,12 +83,34 @@ function onDragLeave(e) {
   if (dragDepth === 0) isDragging.value = false
 }
 
-function onDrop(e) {
+async function onDrop(e) {
   e.preventDefault()
   dragDepth = 0
   isDragging.value = false
-  const file = e.dataTransfer?.files?.[0]
-  if (file) store.addFile(file)
+  const dt = e.dataTransfer
+  if (!dt) return
+  const files = Array.from(dt.files || [])
+  const items = Array.from(dt.items || []).filter(it => it.kind === 'file')
+  if (!files.length) return
+
+  // 先同步取得所有 file handle（DataTransfer 在事件結束後會失效）
+  const handlePromises = items.map((it) => {
+    if (typeof it.getAsFileSystemHandle === 'function') {
+      try {
+        return it.getAsFileSystemHandle().catch(() => null)
+      } catch {
+        return Promise.resolve(null)
+      }
+    }
+    return Promise.resolve(null)
+  })
+  const handles = await Promise.all(handlePromises)
+
+  const entries = files.map((file, i) => {
+    const h = handles[i]
+    return { file, handle: h && h.kind === 'file' ? h : null }
+  })
+  store.addFiles(entries)
 }
 </script>
 
@@ -97,8 +119,9 @@ function onDrop(e) {
     <header class="toolbar">
       <h2>CNC 程式編輯平台</h2>
       <div class="toolbar-actions">
-        <button @click="store.openFile">開啟檔案</button>
-        <button @click="store.saveFile">儲存檔案</button>
+        <button @click="store.openFile" title="可一次選取多個檔案">開啟檔案</button>
+        <button @click="store.saveFile" :disabled="!store.activeFileId" :title="store.activeDirty ? '有未儲存的變更' : ''">儲存檔案{{ store.activeDirty ? ' *' : '' }}</button>
+        <button @click="store.saveFileAs" :disabled="!store.activeFileId">另存新檔</button>
         <button @click="store.downloadToolTable" :disabled="!store.tools.length">下載刀號表</button>
         <div class="split-menu-wrap">
           <button @click="toggleSplitMenu" :class="{ on: store.splitCount > 0 }">並排{{ store.splitCount || '' }}</button>
@@ -112,10 +135,11 @@ function onDrop(e) {
     </header>
     <div v-if="store.splitCount === 0" class="tabs-bar">
       <div v-for="f in store.files" :key="f.id" class="tab" :class="{ active: f.id === store.activeFileId }" @click="store.setActiveFile(f.id)">
-        <span class="tab-name">{{ f.fileName }}</span>
+        <span class="tab-name">{{ f.fileName }}{{ store.isFileDirty(f.id) ? ' *' : '' }}</span>
         <span class="tab-close" @click.stop="store.removeFile(f.id)">×</span>
       </div>
-      <span v-if="!store.files.length" class="tabs-empty">拖入或開啟 NC 檔案</span>
+      <span v-if="!store.files.length" class="tabs-empty">拖入或開啟 NC 檔案（可一次多選）</span>
+      <span v-else class="tabs-count">共 {{ store.files.length }} 檔</span>
     </div>
     <div class="main-area">
       <LeftNav @navigate="handleNavigate" />
@@ -140,8 +164,9 @@ function onDrop(e) {
       </div>
     </div>
     <div v-if="isDragging" class="drop-overlay">
-      <div class="drop-box">放開以開啟 NC 檔案</div>
+      <div class="drop-box">放開以開啟 NC 檔案<br /><span class="drop-sub">可一次拖入多個檔案</span></div>
     </div>
+    <div v-if="store.toastMessage" class="toast">{{ store.toastMessage }}</div>
   </div>
 </template>
 
@@ -163,6 +188,7 @@ function onDrop(e) {
 .tab-close { font-size: 14px; color: inherit; padding: 0 2px; border-radius: 3px; }
 .tab-close:hover { background: #00000033; }
 .tabs-empty { padding: 8px 12px; color: #6c7086; font-size: 13px; }
+.tabs-count { margin-left: auto; padding: 8px 12px; color: #6c7086; font-size: 12px; white-space: nowrap; }
 .main-area { display: flex; flex: 1; overflow: hidden; }
 .right-area { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
 .split-body { display: flex; flex: 1; overflow: hidden; min-height: 0; }
@@ -178,5 +204,7 @@ function onDrop(e) {
 .slot-option.disabled { color: #6c7086; cursor: default; }
 .no-file { flex: 1; display: flex; align-items: center; justify-content: center; color: #6c7086; font-size: 14px; }
 .drop-overlay { position: fixed; inset: 0; z-index: 999; background: #89b4fa22; display: flex; align-items: center; justify-content: center; pointer-events: none; }
-.drop-box { background: #181825; border: 2px dashed #89b4fa; border-radius: 12px; padding: 40px 60px; font-size: 18px; color: #89b4fa; }
+.drop-box { background: #181825; border: 2px dashed #89b4fa; border-radius: 12px; padding: 40px 60px; font-size: 18px; color: #89b4fa; text-align: center; }
+.drop-sub { font-size: 13px; color: #a6adc8; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1000; background: #313244; color: #cdd6f4; border: 1px solid #45475a; border-radius: 8px; padding: 10px 18px; font-size: 13px; box-shadow: 0 4px 16px #00000066; pointer-events: none; white-space: nowrap; }
 </style>

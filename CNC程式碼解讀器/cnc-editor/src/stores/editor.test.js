@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useEditorStore } from './editor'
 import { parseNC } from '../parsers/ncParser'
@@ -268,6 +268,60 @@ describe('editor store 並排格子', () => {
     store.addFile({ name: 'D.NC' })
     expect(store.splitSlotIds[2]).toBe(4)
   })
+
+  it('closeSlot 後再按並排會補回空格', () => {
+    const store = useEditorStore()
+    seedSplit(store)
+    store.setSplit(2)
+    store.closeSlot(0)
+    expect(store.splitSlotIds).toEqual([null, 2])
+    store.setSplit(2)
+    expect(store.splitSlotIds).toEqual([1, 2])
+  })
+
+  it('closeSlot 後按並排 3 格會用其他開啟檔補滿', () => {
+    const store = useEditorStore()
+    seedSplit(store)
+    store.setSplit(2)
+    store.closeSlot(0)
+    store.setSplit(3)
+    expect(store.splitSlotIds).toEqual([1, 2, 3])
+  })
+
+  it('setSplit 不保留已被關閉的檔案 id', () => {
+    const store = useEditorStore()
+    seedSplit(store)
+    store.setSplit(2)
+    store.removeFile(2)
+    expect(store.splitSlotIds).toEqual([1, null])
+    store.setSplit(2)
+    expect(store.splitSlotIds).toEqual([1, 3])
+  })
+
+  it('addFiles 一次開啟多個檔案，順序與內容正確', () => {
+    const store = useEditorStore()
+    global.FileReader = class {
+      readAsText(file) { this.result = file.text; this.onload() }
+    }
+    store.addFiles([
+      { name: 'D.NC', text: '%\nO4000\nM30\n%' },
+      { name: 'E.NC', text: '%\nO5000\nM30\n%' }
+    ])
+    expect(store.files.map(f => f.fileName)).toEqual(['D.NC', 'E.NC'])
+    expect(store.files.map(f => f.id)).toEqual([1, 2])
+    expect(store.files[1].rawText).toContain('O5000')
+    expect(store.activeFileId).toBe(2)
+  })
+
+  it('removeFile 關閉最後一檔後結束並排', () => {
+    const store = useEditorStore()
+    seed(store)
+    store.setSplit(2)
+    store.removeFile(1)
+    store.removeFile(2)
+    expect(store.splitCount).toBe(0)
+    expect(store.splitSlotIds).toEqual([])
+  })
 })
 
 describe('editor store 錯誤偵測整合', () => {
@@ -353,5 +407,226 @@ describe('editor store 錯誤偵測整合', () => {
     expect(store.errorsByFile[1]).toBeUndefined()
     expect(store.errorsByFile[2].some(p => p.code === 'E-STR-002')).toBe(true)
     expect(store.errorsByFile[3]).toEqual([])
+  })
+})
+
+const NC_BASE = '%\nO1000\nN1(T1)\nT1M6\nM30\n%'
+
+function seedDirty(store, extra = {}) {
+  store.$patch({
+    files: [{
+      id: 1,
+      fileName: 'A.NC',
+      rawText: NC_BASE + '\nM9\n',
+      savedText: NC_BASE,
+      parsed: parseNC(NC_BASE),
+      currentLine: -1,
+      bookmarks: [],
+      fileHandle: null,
+      ...extra
+    }],
+    activeFileId: 1,
+    nextFileId: 2
+  })
+}
+
+function makeHandle(name = 'A.NC') {
+  const state = { content: null }
+  const write = vi.fn(async (text) => { state.content = text })
+  const close = vi.fn(async () => {})
+  return {
+    name,
+    kind: 'file',
+    createWritable: vi.fn(async () => ({ write, close })),
+    _state: state,
+    _write: write
+  }
+}
+
+describe('editor store 儲存與另存新檔', () => {
+  let origCreate, origRevoke, downloads
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    origCreate = URL.createObjectURL
+    origRevoke = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:mock')
+    URL.revokeObjectURL = vi.fn()
+    downloads = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+      downloads.push(this.download)
+    })
+  })
+
+  afterEach(() => {
+    URL.createObjectURL = origCreate
+    URL.revokeObjectURL = origRevoke
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('addFile 載入後不是 dirty，編輯後才變 dirty', () => {
+    const store = useEditorStore()
+    global.FileReader = class {
+      readAsText(file) { this.result = file.text; this.onload() }
+    }
+    store.addFile({ name: 'A.NC', text: NC_BASE })
+    expect(store.isFileDirty(1)).toBe(false)
+    store.updateFileText(1, NC_BASE + '\nM9\n')
+    expect(store.isFileDirty(1)).toBe(true)
+  })
+
+  it('儲存檔案：沒有變更時不詢問也不寫入', async () => {
+    const store = useEditorStore()
+    seedDirty(store, { rawText: NC_BASE })
+    const handle = makeHandle('A.NC')
+    store.activeFile.fileHandle = handle
+    const confirmFn = vi.fn(() => true)
+    vi.stubGlobal('confirm', confirmFn)
+    await store.saveFile()
+    expect(confirmFn).not.toHaveBeenCalled()
+    expect(handle.createWritable).not.toHaveBeenCalled()
+    expect(store.toastMessage).toContain('沒有變更')
+  })
+
+  it('儲存檔案：有變更時詢問，按取消不覆蓋且維持 dirty', async () => {
+    const store = useEditorStore()
+    seedDirty(store)
+    const handle = makeHandle('A.NC')
+    store.activeFile.fileHandle = handle
+    const confirmFn = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirmFn)
+    await store.saveFile()
+    expect(confirmFn).toHaveBeenCalledTimes(1)
+    expect(confirmFn.mock.calls[0][0]).toContain('A.NC')
+    expect(confirmFn.mock.calls[0][0]).toContain('覆蓋')
+    expect(handle.createWritable).not.toHaveBeenCalled()
+    expect(store.isFileDirty(1)).toBe(true)
+  })
+
+  it('儲存檔案：有變更按確認 → 覆寫原檔並清除 dirty', async () => {
+    const store = useEditorStore()
+    seedDirty(store)
+    const handle = makeHandle('A.NC')
+    store.activeFile.fileHandle = handle
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    await store.saveFile()
+    expect(handle.createWritable).toHaveBeenCalledTimes(1)
+    expect(handle._state.content).toBe(NC_BASE + '\nM9\n')
+    expect(store.isFileDirty(1)).toBe(false)
+    expect(store.toastMessage).toContain('覆蓋')
+  })
+
+  it('儲存檔案：沒有 handle 時用 showSaveFilePicker，並記住 handle 供下次直接覆寫', async () => {
+    const store = useEditorStore()
+    seedDirty(store)
+    const handle = makeHandle('A.NC')
+    const picker = vi.fn(async () => handle)
+    vi.stubGlobal('showSaveFilePicker', picker)
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    await store.saveFile()
+    expect(picker).toHaveBeenCalledTimes(1)
+    expect(picker.mock.calls[0][0].suggestedName).toBe('A.NC')
+    expect(handle._state.content).toBe(NC_BASE + '\nM9\n')
+    expect(store.isFileDirty(1)).toBe(false)
+
+    store.updateFileText(1, NC_BASE + '\nM9\nM5\n')
+    await store.saveFile()
+    expect(picker).toHaveBeenCalledTimes(1)
+    expect(handle._state.content).toBe(NC_BASE + '\nM9\nM5\n')
+  })
+
+  it('儲存檔案：不支援 File System Access API 時退回下載', async () => {
+    const store = useEditorStore()
+    seedDirty(store)
+    vi.stubGlobal('showSaveFilePicker', undefined)
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    await store.saveFile()
+    expect(downloads).toEqual(['A.NC'])
+    expect(store.isFileDirty(1)).toBe(false)
+  })
+
+  it('另存新檔：選新檔名後原檔不變，檔名更新並記住新 handle', async () => {
+    const store = useEditorStore()
+    seedDirty(store)
+    const origHandle = makeHandle('A.NC')
+    store.activeFile.fileHandle = origHandle
+    const newHandle = makeHandle('B.NC')
+    const picker = vi.fn(async () => newHandle)
+    vi.stubGlobal('showSaveFilePicker', picker)
+    await store.saveFileAs()
+    expect(picker.mock.calls[0][0].suggestedName).toBe('A.NC')
+    expect(origHandle.createWritable).not.toHaveBeenCalled()
+    expect(newHandle._state.content).toBe(NC_BASE + '\nM9\n')
+    expect(store.activeFile.fileName).toBe('B.NC')
+    expect(store.isFileDirty(1)).toBe(false)
+
+    store.updateFileText(1, 'NEW')
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    await store.saveFile()
+    expect(newHandle._state.content).toBe('NEW')
+    expect(origHandle._state.content).toBe(null)
+    expect(picker).toHaveBeenCalledTimes(1)
+  })
+
+  it('另存新檔：不支援 File System Access API 時用 prompt 下載新檔', async () => {
+    const store = useEditorStore()
+    seedDirty(store)
+    vi.stubGlobal('showSaveFilePicker', undefined)
+    const promptFn = vi.fn(() => 'COPY.NC')
+    vi.stubGlobal('prompt', promptFn)
+    await store.saveFileAs()
+    expect(promptFn).toHaveBeenCalledTimes(1)
+    expect(downloads).toEqual(['COPY.NC'])
+    expect(store.activeFile.fileName).toBe('COPY.NC')
+    expect(store.isFileDirty(1)).toBe(false)
+  })
+
+  it('openFile 使用 showOpenFilePicker 開檔並保留 handle', async () => {
+    const store = useEditorStore()
+    global.FileReader = class {
+      readAsText(file) { this.result = file.text; this.onload() }
+    }
+    const handle = {
+      name: 'PICK.NC',
+      kind: 'file',
+      getFile: vi.fn(async () => ({ name: 'PICK.NC', text: NC_BASE }))
+    }
+    const openPicker = vi.fn(async () => [handle])
+    vi.stubGlobal('showOpenFilePicker', openPicker)
+    await store.openFile()
+    expect(openPicker).toHaveBeenCalledTimes(1)
+    expect(store.files.length).toBe(1)
+    expect(store.files[0].fileName).toBe('PICK.NC')
+    expect(store.files[0].rawText).toBe(NC_BASE)
+    expect(store.files[0].fileHandle).toBeTruthy()
+    expect(store.isFileDirty(1)).toBe(false)
+  })
+
+  it('downloadToolTable 輸出對齊刀表（UTF-8 BOM、無 tab）', () => {
+    const store = useEditorStore()
+    store.$patch({
+      files: [{
+        id: 1,
+        fileName: 'A.NC',
+        rawText: 'M30\n',
+        parsed: {
+          lines: ['M30'], blocks: [], variables: [], coordinates: [], lineCoords: [],
+          tools: [{ toolNo: 1, n: 'N1', toolName: 'FM-125M-435', holderName: 'FMA38.1-45', type: '面銑' }]
+        },
+        currentLine: -1, bookmarks: []
+      }],
+      activeFileId: 1,
+      nextFileId: 2
+    })
+    const spy = vi.spyOn(store, 'triggerDownload').mockImplementation(() => {})
+    store.downloadToolTable()
+    expect(spy).toHaveBeenCalledTimes(1)
+    const [text, filename] = spy.mock.calls[0]
+    expect(filename).toBe('A_刀號表.txt')
+    expect(text.startsWith('\uFEFF')).toBe(true)
+    expect(text).not.toContain('\t')
+    expect(text).toContain('FM-125M-435')
+    expect(text).toContain('面銑')
   })
 })

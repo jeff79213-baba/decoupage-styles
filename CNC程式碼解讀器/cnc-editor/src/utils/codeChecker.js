@@ -9,6 +9,31 @@ function stripComments(s) {
   return s.replace(/\([^)]*\)/g, '')
 }
 
+const AXIS_LETTERS = ['X', 'Y', 'Z', 'U', 'V', 'W']
+const CENTER_LETTERS = ['I', 'J', 'K']
+const VALUE_LETTERS = ['T', 'S', 'F', 'H', 'D']
+
+// 同段互斥的 G 碼群組（FANUC/三菱通用）
+const G_GROUPS = [
+  { name: '運動指令', codes: [0, 1, 2, 3] },
+  { name: '平面選擇', codes: [17, 18, 19] },
+  { name: '單位', codes: [20, 21] },
+  { name: '座標系', codes: [54, 55, 56, 57, 58, 59] },
+  { name: '刀徑補正', codes: [40, 41, 42] },
+  { name: '刀長補正', codes: [43, 44, 49] },
+  { name: '絕對/增量', codes: [90, 91] },
+  { name: '進給單位', codes: [94, 95] },
+  { name: '固定循環返回', codes: [98, 99] },
+  { name: '固定循環', codes: [73, 74, 76, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89] }
+]
+
+function isValidCoordinateValue(v) {
+  if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v)) return true
+  if (/^#[0-9]+$/.test(v)) return true
+  if (/^\[[^\]]+\]$/.test(v)) return true
+  return false
+}
+
 export function checkNC({ text, blocks, tools, variables }) {
   const out = []
   const lines = text.split('\n')
@@ -59,16 +84,70 @@ export function checkNC({ text, blocks, tools, variables }) {
       out.push(problem(lineNum, 'E-FMT-007', `行首非法字元「${first}」`))
     }
 
-    if (!/^WHILE/i.test(trimmed) && /[XYZW](?![-\d.])/i.test(stripComments(trimmed)) && /[XYZW]/i.test(stripComments(trimmed))) {
-      out.push(problem(lineNum, 'E-FMT-008', '座標值缺數字'))
+    // 逐字拆解（字址＋數值）做座標格式與重複檢查
+    const codeText = stripComments(trimmed).replace(/[;*]+\s*$/, '')
+    const isMacroLine = /^(WHILE|IF|END\d|GOTO)/i.test(trimmed)
+    const words = []
+    if (!isMacroLine) {
+      const wordRe = /([A-Za-z])([^A-Za-z]*)/g
+      let wm
+      while ((wm = wordRe.exec(codeText))) {
+        words.push({ letter: wm[1].toUpperCase(), value: wm[2].trim() })
+      }
+    }
+
+    for (const w of words) {
+      if (!AXIS_LETTERS.includes(w.letter)) continue
+      if (!isValidCoordinateValue(w.value)) {
+        if (!w.value) {
+          out.push(problem(lineNum, 'E-FMT-008', `座標值缺數字（${w.letter}）`))
+        } else {
+          out.push(problem(lineNum, 'E-FMT-008', `座標值格式錯誤（${w.letter}${w.value}）`))
+        }
+      }
+    }
+
+    const repeated = new Map()
+    for (const w of words) {
+      if (!AXIS_LETTERS.includes(w.letter) && !CENTER_LETTERS.includes(w.letter)) continue
+      if (!repeated.has(w.letter)) repeated.set(w.letter, [])
+      repeated.get(w.letter).push(`${w.letter}${w.value}`)
+    }
+    for (const [letter, items] of repeated) {
+      if (items.length > 1) {
+        out.push(problem(lineNum, 'E-FMT-010', `同一行重複座標 ${letter}（${items.join('、')}）`))
+      }
+    }
+
+    const repeatedValue = new Map()
+    for (const w of words) {
+      if (!VALUE_LETTERS.includes(w.letter)) continue
+      if (!repeatedValue.has(w.letter)) repeatedValue.set(w.letter, [])
+      repeatedValue.get(w.letter).push(`${w.letter}${w.value}`)
+    }
+    for (const [letter, items] of repeatedValue) {
+      if (items.length > 1) {
+        out.push(problem(lineNum, 'E-FMT-011', `同一行重複 ${letter} 碼（${items.join('、')}）`))
+      }
     }
 
     const motCodes = new Set(gMatches.map(g => parseInt(g, 10)))
-    if (motCodes.has(0) && motCodes.has(1)) {
-      out.push(problem(lineNum, 'E-MOT-001', '同段同時含 G0 與 G1 矛盾'))
+    for (const group of G_GROUPS) {
+      const found = [...new Set(group.codes.filter(c => motCodes.has(c)))]
+      if (found.length < 2) continue
+      if (group.name === '運動指令' && found.includes(0) && found.includes(1)) {
+        out.push(problem(lineNum, 'E-MOT-001', '同段同時含 G0 與 G1 矛盾'))
+      } else if (group.name === '刀徑補正' && found.includes(41) && found.includes(42)) {
+        out.push(problem(lineNum, 'E-MOT-002', '同段同時含 G41 與 G42 矛盾'))
+      } else {
+        const list = found.map(c => `G${c}`).join('、')
+        out.push(problem(lineNum, 'E-MOT-007', `同段 ${group.name} 只能擇一（${list}）`))
+      }
     }
-    if (motCodes.has(41) && motCodes.has(42)) {
-      out.push(problem(lineNum, 'E-MOT-002', '同段同時含 G41 與 G42 矛盾'))
+
+    const mNums = new Set(mMatches.map(m => parseInt(m, 10)))
+    if (mNums.has(3) && mNums.has(4)) {
+      out.push(problem(lineNum, 'E-MOT-007', '同段同時含 M3 與 M4（主軸正反轉矛盾）'))
     }
   }
 

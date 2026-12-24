@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "build:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-install.ps1"
   },
   "dependencies": {
@@ -21,6 +22,7 @@
     "vue": "^3.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@vitejs/plugin-vue": "^5.2",
     "@vue/test-utils": "^2.4.11",
     "jsdom": "^26.0.0",

@@ -1,6 +1,25 @@
 import { defineStore } from 'pinia'
+import { markRaw } from 'vue'
 import { parseNC } from '../parsers/ncParser'
 import { checkNC } from '../utils/codeChecker'
+import { buildToolTableText } from '../utils/toolTableText'
+
+const checkTimers = {}
+let toastTimer = null
+
+async function writeToHandle(handle, text) {
+  const writable = await handle.createWritable()
+  try {
+    await writable.write(text)
+  } finally {
+    await writable.close()
+  }
+}
+
+const NC_PICKER_TYPES = [{
+  description: 'NC 程式檔',
+  accept: { 'text/plain': ['.nc', '.txt'] }
+}]
 
 export const useEditorStore = defineStore('editor', {
   state: () => ({
@@ -12,10 +31,10 @@ export const useEditorStore = defineStore('editor', {
     selectedNav: 'tools',
     searchByFile: {},
     errorsByFile: {},
-    errorDebounceTimer: null,
     showTypeColumn: true,
     monochrome: false,
     monoEnabled: {},
+    toastMessage: null,
     syntaxColors: {
       G: '#89b4fa',
       M: '#f38ba8',
@@ -48,6 +67,11 @@ export const useEditorStore = defineStore('editor', {
     currentFileName() { return this.activeFile?.fileName || '' },
     currentLine() { return this.activeFile?.currentLine ?? -1 },
     bookmarks() { return this.activeFile?.bookmarks || [] },
+    isFileDirty: (state) => (id) => {
+      const f = state.files.find(f => f.id === id)
+      return !!f && f.savedText != null && f.rawText !== f.savedText
+    },
+    activeDirty() { return this.isFileDirty(this.activeFileId) },
     effectiveSyntaxColors() {
       if (!this.monochrome) return this.syntaxColors
       const gray = { G: '#6c7086', M: '#6c7086', N: '#6c7086', X: '#6c7086', Y: '#6c7086', Z: '#6c7086', S: '#6c7086', F: '#6c7086', T: '#6c7086', H: '#6c7086', D: '#6c7086', variable: '#6c7086', comment: '#6c7086' }
@@ -70,9 +94,19 @@ export const useEditorStore = defineStore('editor', {
   },
 
   actions: {
-    addFile(file) {
+    addFile(file, handle = null) {
+      if (!file) return
       const id = this.nextFileId++
-      const rec = { id, fileName: file.name, rawText: '', parsed: null, currentLine: -1, bookmarks: [] }
+      const rec = {
+        id,
+        fileName: file.name,
+        rawText: '',
+        parsed: null,
+        currentLine: -1,
+        bookmarks: [],
+        savedText: null,
+        fileHandle: handle ? markRaw(handle) : null
+      }
       this.files.push(rec)
       this.setActiveFile(id)
       const reader = new FileReader()
@@ -80,6 +114,7 @@ export const useEditorStore = defineStore('editor', {
         const target = this.files.find(f => f.id === id)
         if (!target) return
         target.rawText = reader.result
+        target.savedText = reader.result
         target.parsed = parseNC(reader.result)
         this.runCheck(id)
         const emptyIdx = this.splitSlotIds.indexOf(null)
@@ -92,12 +127,30 @@ export const useEditorStore = defineStore('editor', {
       reader.readAsText(file, 'utf-8')
     },
 
+    addFiles(fileList) {
+      const entries = Array.from(fileList || []).filter(Boolean)
+      if (!entries.length) return
+      for (const entry of entries) {
+        if (entry && entry.file && typeof entry.file.name === 'string') {
+          this.addFile(entry.file, entry.handle || null)
+        } else {
+          this.addFile(entry)
+        }
+      }
+    },
+
     setSplit(count) {
       if (![2, 3].includes(count)) return
-      const arr = this.splitSlotIds.slice(0, count)
-      while (arr.length < count) {
-        const next = this.files.find(f => !arr.includes(f.id))
-        arr.push(next ? next.id : null)
+      const valid = (id) => id != null && this.files.some(f => f.id === id)
+      const arr = this.splitSlotIds.slice(0, count).map(id => (valid(id) ? id : null))
+      while (arr.length < count) arr.push(null)
+      const used = new Set(arr.filter(id => id != null))
+      for (let i = 0; i < count; i++) {
+        if (arr[i] != null) continue
+        const next = this.files.find(f => !used.has(f.id))
+        if (!next) break
+        arr[i] = next.id
+        used.add(next.id)
       }
       this.splitSlotIds = arr
       this.splitCount = count
@@ -163,6 +216,10 @@ export const useEditorStore = defineStore('editor', {
         arr[slotIdx] = null
         this.splitSlotIds = arr
       }
+      if (!this.files.length) {
+        this.splitCount = 0
+        this.splitSlotIds = []
+      }
     },
 
     updateFileText(fileId, text) {
@@ -178,50 +235,145 @@ export const useEditorStore = defineStore('editor', {
     },
 
     async openFile() {
+      if (typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function') {
+        try {
+          const handles = await window.showOpenFilePicker({
+            multiple: true,
+            types: NC_PICKER_TYPES
+          })
+          const entries = []
+          for (const h of handles) {
+            try {
+              const f = await h.getFile()
+              entries.push({ file: f, handle: h })
+            } catch {}
+          }
+          if (entries.length) this.addFiles(entries)
+          return
+        } catch (e) {
+          if (e && e.name === 'AbortError') return
+          // 不支援或權限錯誤 → 退回傳統檔案輸入
+        }
+      }
       return new Promise((resolve) => {
         const input = document.createElement('input')
         input.type = 'file'
         input.accept = '.nc,.txt'
+        input.multiple = true
         input.onchange = (e) => {
-          const file = e.target.files[0]
-          if (!file) return
-          this.addFile(file)
+          const files = Array.from(e.target.files || [])
+          if (files.length) this.addFiles(files)
           resolve()
         }
+        input.oncancel = () => resolve()
         input.click()
       })
     },
 
-    saveFile() {
-      const f = this.activeFile
-      if (!f || !f.rawText) return
-      const blob = new Blob([f.rawText], { type: 'text/plain;charset=utf-8' })
+    notify(message, ms = 2500) {
+      this.toastMessage = message
+      if (toastTimer) clearTimeout(toastTimer)
+      toastTimer = setTimeout(() => {
+        this.toastMessage = null
+        toastTimer = null
+      }, ms)
+    },
+
+    triggerDownload(text, filename) {
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = f.fileName || 'program.nc'
+      a.download = filename
       a.click()
       URL.revokeObjectURL(url)
+    },
+
+    async saveFile() {
+      const f = this.activeFile
+      if (!f) return
+      if (!this.isFileDirty(f.id)) {
+        this.notify('內容沒有變更，不需儲存')
+        return
+      }
+      const ok = window.confirm(`檔案「${f.fileName}」有未儲存的變更，\n要儲存並覆蓋原始檔案嗎？`)
+      if (!ok) return
+      const text = f.rawText
+
+      // 1) 原本就是從檔案選擇器/拖曳取得 handle → 直接覆寫原檔
+      if (f.fileHandle) {
+        try {
+          await writeToHandle(f.fileHandle, text)
+          f.savedText = text
+          if (f.fileHandle.name) f.fileName = f.fileHandle.name
+          this.notify(`已儲存並覆蓋「${f.fileName}」`)
+          return
+        } catch (e) {
+          // handle 失效或無寫入權限 → 往下用其他方法
+        }
+      }
+
+      // 2) 用瀏覽器另存對話框（Chromium 會詢問是否覆蓋既有檔案）
+      if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+        try {
+          const handle = await window.showSaveFilePicker({
+            suggestedName: f.fileName || 'program.nc',
+            types: NC_PICKER_TYPES
+          })
+          await writeToHandle(handle, text)
+          f.fileHandle = markRaw(handle)
+          f.savedText = text
+          if (handle.name) f.fileName = handle.name
+          this.notify(`已儲存並覆蓋「${f.fileName}」`)
+          return
+        } catch (e) {
+          if (e && e.name === 'AbortError') return
+        }
+      }
+
+      // 3) 舊瀏覽器 fallback：下載到預設下載資料夾
+      this.triggerDownload(text, f.fileName || 'program.nc')
+      f.savedText = text
+      this.notify('已下載儲存（此瀏覽器不支援直接覆蓋原檔）')
+    },
+
+    async saveFileAs() {
+      const f = this.activeFile
+      if (!f) return
+      const text = f.rawText ?? ''
+
+      if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+        try {
+          const handle = await window.showSaveFilePicker({
+            suggestedName: f.fileName || 'program.nc',
+            types: NC_PICKER_TYPES
+          })
+          await writeToHandle(handle, text)
+          f.fileHandle = markRaw(handle)
+          if (handle.name) f.fileName = handle.name
+          f.savedText = text
+          this.notify(`已另存新檔「${f.fileName}」`)
+          return
+        } catch (e) {
+          if (e && e.name === 'AbortError') return
+        }
+      }
+
+      const inputName = window.prompt('另存新檔名：', f.fileName || 'program.nc')
+      if (!inputName || !inputName.trim()) return
+      const newName = inputName.trim()
+      this.triggerDownload(text, newName)
+      f.fileName = newName
+      f.savedText = text
+      this.notify(`已另存新檔「${newName}」`)
     },
 
     downloadToolTable() {
       const tools = this.tools
       if (!tools.length) return
-      let text = '刀號\tN號\t刀具名稱\t刀桿名稱'
-      if (this.showTypeColumn) text += '\t加工類型'
-      text += '\n' + '='.repeat(60) + '\n'
-      for (const t of tools) {
-        text += `T${t.toolNo}\t${t.n}\t${t.toolName}\t${t.holderName}`
-        if (this.showTypeColumn) text += `\t${t.type}`
-        text += '\n'
-      }
-      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = (this.currentFileName || 'program').replace('.nc', '') + '_刀號表.txt'
-      a.click()
-      URL.revokeObjectURL(url)
+      const text = '\uFEFF' + buildToolTableText(tools, this.showTypeColumn)
+      const baseName = (this.currentFileName || 'program').replace(/\.nc$/i, '')
+      this.triggerDownload(text, baseName + '_刀號表.txt')
     },
 
     search(fileId, keyword) {
@@ -333,10 +485,10 @@ export const useEditorStore = defineStore('editor', {
     },
 
     scheduleCheck(fileId) {
-      if (this.errorDebounceTimer) clearTimeout(this.errorDebounceTimer)
-      this.errorDebounceTimer = setTimeout(() => {
+      if (checkTimers[fileId]) clearTimeout(checkTimers[fileId])
+      checkTimers[fileId] = setTimeout(() => {
+        delete checkTimers[fileId]
         this.runCheck(fileId)
-        this.errorDebounceTimer = null
       }, 300)
     },
 

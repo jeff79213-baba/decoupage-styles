@@ -124,6 +124,39 @@ describe('codeChecker 規則偵測', () => {
 
   it('E-FMT-008 座標缺值', () => {
     expect(hasCode(run('G1X,\n'), 'E-FMT-008')).toBe(true)
+    expect(hasCode(run('G1X \n'), 'E-FMT-008')).toBe(true)
+    expect(hasCode(run('G1X-\n'), 'E-FMT-008')).toBe(true)
+    expect(hasCode(run('G1X10..5\n'), 'E-FMT-008')).toBe(true)
+  })
+
+  it('E-FMT-008 正號、變數座標不誤報', () => {
+    expect(hasCode(run('G0X+10.Z+5.\n'), 'E-FMT-008')).toBe(false)
+    expect(hasCode(run('#100=1\nG0Z#100\n'), 'E-FMT-008')).toBe(false)
+    expect(hasCode(run('#100=1\nG0Z[#100+5.]\n'), 'E-FMT-008')).toBe(false)
+  })
+
+  it('E-FMT-010 同一行重複座標字', () => {
+    const r = run('G0Z10.Z20.\n')
+    const p = r.find(p => p.code === 'E-FMT-010')
+    expect(p).toBeTruthy()
+    expect(p.type).toBe('error')
+    expect(p.message).toContain('Z')
+    expect(hasCode(r, 'E-FMT-008')).toBe(false)
+  })
+
+  it('E-FMT-010 重複 X 或圓心 I 也會報錯', () => {
+    expect(hasCode(run('G0X10.X20.\n'), 'E-FMT-010')).toBe(true)
+    expect(hasCode(run('G2X10.Y10.I5.I3.\n'), 'E-FMT-010')).toBe(true)
+  })
+
+  it('E-FMT-010 不同座標字各出一次不誤報', () => {
+    expect(hasCode(run('G0X10.Y20.Z-5.\n'), 'E-FMT-010')).toBe(false)
+  })
+
+  it('E-FMT-011 同一行重複 T/S/F/H/D', () => {
+    expect(hasCode(run('G1X1.F100F200\n'), 'E-FMT-011')).toBe(true)
+    expect(hasCode(run('T1T2M6\n'), 'E-FMT-011')).toBe(true)
+    expect(hasCode(run('G43Z50.H1H2\n'), 'E-FMT-011')).toBe(true)
   })
 
   it('E-FMT-009 G 碼多位數字', () => {
@@ -232,6 +265,21 @@ describe('codeChecker 規則偵測', () => {
 
   it('E-MOT-002 同段 G41 與 G42 矛盾', () => {
     expect(hasCode(run('G41G42\n'), 'E-MOT-002')).toBe(true)
+  })
+
+  it('E-MOT-007 同段互斥 G 碼衝突', () => {
+    expect(hasCode(run('G90G91X1.\n'), 'E-MOT-007')).toBe(true)
+    expect(hasCode(run('G54G55X1.\n'), 'E-MOT-007')).toBe(true)
+    expect(hasCode(run('G40G41X1.\n'), 'E-MOT-007')).toBe(true)
+    expect(hasCode(run('G17G18\n'), 'E-MOT-007')).toBe(true)
+    expect(hasCode(run('G80G81\n'), 'E-MOT-007')).toBe(true)
+    expect(hasCode(run('M3M4\n'), 'E-MOT-007')).toBe(true)
+  })
+
+  it('E-MOT-007 不同群組 G 碼同段不誤報', () => {
+    expect(hasCode(run('G0G90G54X1.\nG99G81R3.Z-2.\n'), 'E-MOT-007')).toBe(false)
+    expect(hasCode(run('G1G42X1.D1\n'), 'E-MOT-007')).toBe(false)
+    expect(hasCode(run('G43Z50.H1S350M3\n'), 'E-MOT-007')).toBe(false)
   })
 
   it('E-MOT-003 M30 前無回原點', () => {
